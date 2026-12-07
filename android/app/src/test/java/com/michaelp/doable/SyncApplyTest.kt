@@ -135,7 +135,7 @@ class SyncApplyTest {
         sync.applyChanges(json(snapshot))
         val t2 = repo.addTask("L1", "Bread")
         val t3 = repo.addTask("L1", "Eggs")
-        val positions = { db.dao().tasksOfList("L1").map { it.id } }
+        suspend fun positions() = db.dao().tasksOfList("L1").map { it.id }
         assertEquals(listOf("T1", t2, t3), positions())
         // Eggs dragged to the top.
         val order = listOf(t3, "T1", t2).map { id -> id to db.dao().task(id)!!.position }
