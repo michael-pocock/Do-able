@@ -29,6 +29,8 @@ _LOGGER = logging.getLogger(__name__)
 SYNC_INTERVAL = timedelta(minutes=5)
 DEBOUNCE_SECONDS = 20
 MAX_OPS = 400
+# More deletes than this in To Do for one list in one round is treated as a fault, not done.
+MAX_REMOTE_DELETES = 20
 
 DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -62,6 +64,10 @@ class _Round:
         self.steps: list[dict[str, Any]] = []
         self.drop_tasks: list[str] = []
         self.drop_steps: list[str] = []
+        self.created_local: set[str] = set()  # tasks this round creates in Do-able
+        self.failed: set[str] = set()  # ids of objects whose op was not applied
+        self.failed_owners: set[str] = set()
+        self.remote_deletes: list[tuple[str, str]] = []  # (task_id, remote_id), done after the ops
 
     def op(self, task_id: str, op: str, entity: str, obj_id: str, values=None, base=None) -> None:
         self.ops.append({"op": op, "entity": entity, "id": obj_id, "values": values or {}, "base": base or {}})
@@ -213,8 +219,11 @@ class MsSync:
                     await self.store.async_read("ms_set_token", user_id, token["refresh_token"])
                 client = GraphClient(session, token["access_token"], str(self.tz))
                 await self._sync_lists(user_id, client)
+                problems: list[str] = []
                 for pair in await self.store.async_read("ms_list_maps", user_id):
-                    await self._sync_list(user_id, client, pair)
+                    problem = await self._sync_list(user_id, client, pair)
+                    if problem:
+                        problems.append(problem)
             except AuthError as err:
                 _LOGGER.warning("Microsoft sign-in for a Do-able user needs renewing: %s", err)
                 await self.store.async_read("ms_set_status", user_id, None, "sign_in_again")
@@ -225,6 +234,10 @@ class MsSync:
                 return {"status": "error", "error": str(err)[:200]}
             finally:
                 self._syncing = False
+            if problems:
+                await self.store.async_read("ms_set_status", user_id, _now(), "; ".join(problems)[:200])
+                _LOGGER.info("Microsoft To Do round took %.1fs: %s", time.monotonic() - started, problems)
+                return {"status": "error", "error": "; ".join(problems)[:200]}
             await self.store.async_read("ms_set_status", user_id, _now(), None)
             _LOGGER.debug("Microsoft To Do round took %.1fs", time.monotonic() - started)
             return {"status": "ok"}
@@ -234,12 +247,18 @@ class MsSync:
         for start in range(0, len(rnd.ops), MAX_OPS):
             ops = rnd.ops[start : start + MAX_OPS]
             result = await self.store.async_write("mutate", user_id, str(uuid.uuid4()), ops)
-            for owner, res in zip(rnd.owners[start : start + MAX_OPS], result["results"], strict=False):
-                if res.get("status") == "error":
-                    _LOGGER.debug("Microsoft change not applied: %s", res)
+            for op, owner, res in zip(ops, rnd.owners[start : start + MAX_OPS], result["results"], strict=False):
                 rev = res.get("rev")
                 if isinstance(rev, int):
                     rnd.revs[owner] = max(rnd.revs.get(owner, 0), rev)
+                    continue
+                # Not applied: an error, or a conflict because the object is gone.
+                _LOGGER.warning(
+                    "Microsoft To Do change not applied in Do-able (%s %s): %s %s",
+                    op["op"], op["entity"], res.get("error") or res.get("reason"), res.get("message", ""),
+                )
+                rnd.failed.add(op["id"])
+                rnd.failed_owners.add(owner)
 
     # -- lists ---------------------------------------------------------------------
 
@@ -328,7 +347,8 @@ class MsSync:
                 raise
             return await client.get_all(start)
 
-    async def _sync_list(self, user_id: str, client: GraphClient, pair: dict[str, Any]) -> None:
+    async def _sync_list(self, user_id: str, client: GraphClient, pair: dict[str, Any]) -> str | None:
+        """One round for one paired list. Returns a problem to show, if any."""
         list_id = pair["list_id"]
         base_url = f"/me/todo/lists/{pair['remote_id']}/tasks"
         items, delta_link = await self._delta(client, pair)
@@ -347,6 +367,24 @@ class MsSync:
             t = tasks.get(tid)
             return t is not None and not t["deleted"] and t["list_id"] == list_id
 
+        refetch = False
+
+        def gone_here(tid: str, rid: str) -> None:
+            """A paired task no longer in this list in Do-able.
+
+            Only a task that is really deleted or moved to another list is deleted in To Do.
+            A missing row means the pairing is wrong: forget it and read the list again in full,
+            so the task in To Do is picked up as new instead of deleted.
+            """
+            nonlocal refetch
+            t = tasks.get(tid)
+            if t is not None and (t["deleted"] or t["list_id"] != list_id):
+                rnd.remote_deletes.append((tid, rid))
+                return
+            _LOGGER.warning("Microsoft To Do pairing without a task in Do-able; not deleting it in To Do")
+            rnd.drop_tasks.append(tid)
+            refetch = True
+
         # Deleted in Microsoft.
         for rid in removed:
             tid = by_remote.get(rid)
@@ -364,8 +402,7 @@ class MsSync:
                 continue
             done.add(tid)
             if not live_here(tid):
-                await ctx.delete_remote(r["id"])
-                rnd.drop_tasks.append(tid)
+                gone_here(tid, r["id"])
                 continue
             await ctx.reconcile(tasks[tid], r, maps[tid])
 
@@ -389,8 +426,7 @@ class MsSync:
             if tid in done:
                 continue
             if not live_here(tid):
-                await ctx.delete_remote(m["remote_id"])
-                rnd.drop_tasks.append(tid)
+                gone_here(tid, m["remote_id"])
                 continue
             if tasks[tid]["sync_rev"] > m["synced_rev"]:
                 await ctx.reconcile(tasks[tid], None, m)
@@ -400,12 +436,47 @@ class MsSync:
             await ctx.create_remote(t)
 
         await self._mutate(user_id, rnd)
+        # Keep only pairings whose changes were applied in Do-able. A task that failed to be
+        # created must never be paired: the next round would take it as deleted in Do-able.
+        lost = {tid for tid in rnd.created_local if tid in rnd.failed}
+        pairs = []
         for p in rnd.tasks:
+            if p["task_id"] in lost or (p["task_id"] in rnd.failed_owners and p["task_id"] not in rnd.created_local):
+                continue
             p["synced_rev"] = max(p["synced_rev"], rnd.revs.get(p["task_id"], 0))
-        await self.store.async_read("ms_save_pairs", user_id, rnd.tasks, rnd.steps, rnd.drop_tasks, rnd.drop_steps)
-        await self.store.async_read(
-            "ms_save_list_map", user_id, list_id, pair["remote_id"], pair["name"], delta_link or pair["delta_link"]
+            pairs.append(p)
+        steps = [s for s in rnd.steps if s["task_id"] not in lost and s["step_id"] not in rnd.failed]
+        await self.store.async_read("ms_save_pairs", user_id, pairs, steps, rnd.drop_tasks, rnd.drop_steps)
+
+        problem = None
+        deleted = 0
+        if len(rnd.remote_deletes) > MAX_REMOTE_DELETES:
+            _LOGGER.warning(
+                "Microsoft To Do sync wants to delete %d tasks of one list in To Do; not deleting any",
+                len(rnd.remote_deletes),
+            )
+            problem = f"{len(rnd.remote_deletes)} deletes in To Do held back for list {pair['name']}"
+        elif rnd.remote_deletes:
+            for _tid, rid in rnd.remote_deletes:
+                await ctx.delete_remote(rid)
+            deleted = len(rnd.remote_deletes)
+            await self.store.async_read("ms_save_pairs", user_id, [], [], [tid for tid, _ in rnd.remote_deletes], [])
+
+        if rnd.failed:
+            problem = problem or f"{len(rnd.failed_owners)} tasks from To Do not saved in list {pair['name']}"
+        # Read the same changes again next round when anything went wrong, so nothing is skipped.
+        if refetch:
+            next_link = None
+        elif rnd.failed:
+            next_link = pair["delta_link"]
+        else:
+            next_link = delta_link or pair["delta_link"]
+        await self.store.async_read("ms_save_list_map", user_id, list_id, pair["remote_id"], pair["name"], next_link)
+        _LOGGER.info(
+            "Microsoft To Do list synced: %d changes read, %d ops, %d not applied, %d deleted in To Do, %d held back",
+            len(items), len(rnd.ops), len(rnd.failed), deleted, len(rnd.remote_deletes) - deleted,
         )
+        return problem
 
 
 class _ListContext:
@@ -563,6 +634,7 @@ class _ListContext:
         if fields["done"]:
             values["completed_at"] = msgraph.completed_at_from_remote(r, self.tz)
         self.rnd.op(task_id, "create", "task", task_id, values)
+        self.rnd.created_local.add(task_id)
         if fields["reminder"]:
             self._reminder_op(task_id, fields["reminder"])
         items = await self._checklist(r, r["id"])
