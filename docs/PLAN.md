@@ -106,7 +106,7 @@ The app uses the same public HTTPS address as the Companion app: HA behind nginx
 
 The app uses HA's standard OAuth2 login flow (the same one the Companion app uses): the user signs in once (password + MFA) in a browser tab, the app receives a refresh token, stores it encrypted (Android Keystore), and silently exchanges it for 30-minute access tokens. No long-lived access tokens, no certificate pinning. Re-login only if the token is revoked from the HA profile page.
 
-**Client id (needed before the Android app):** HA's login follows IndieAuth: the `client_id` is a URL, and a redirect to the app (`doable://auth-callback`) is only accepted if it is on the same host as the `client_id`, or if the page at the `client_id` lists it with `<link rel="redirect_uri" href="doable://auth-callback">`. HA's own Companion apps are special-cased in HA's code; Do-able is not. So Do-able needs a small static page that HA can fetch, for example on GitHub Pages. HA fetches it from the server at login time, so it must be reachable from the HA host. Decide where before starting the app (see Open questions).
+**Client id (needed before the Android app):** HA's login follows IndieAuth: the `client_id` is a URL, and a redirect to the app (`doable://auth-callback`) is only accepted if it is on the same host as the `client_id`, or if the page at the `client_id` lists it with `<link rel="redirect_uri" href="doable://auth-callback">`. HA's own Companion apps are special-cased in HA's code; Do-able is not. So Do-able needs a small static page that HA can fetch at login time. It is `site/index.html`, published by GitHub Pages at `https://michael-pocock.github.io/Do-able/`, which is the app's `client_id`.
 
 ## Data model
 
@@ -267,7 +267,6 @@ Import through the Microsoft Graph To Do API (works with personal accounts), onc
 
 ## Open questions
 
-- Where to host the login `client_id` page (GitHub Pages needs a public repo or a paid plan for a private one; any static host works).
 - Should people without an HA account get access? (Would need HA users created for them.)
 - App icon.
 - Is 25 MB per attachment right for the HA disk?
