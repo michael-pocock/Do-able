@@ -215,6 +215,8 @@ A single-activity Kotlin app where the local database is the only thing the scre
 
 Package name `com.michaelp.doable`; installed from a signed APK; no Play Store account needed. Keep the signing key safe.
 
+**Build:** GitHub Actions builds the app (`.github/workflows/android.yml`): unit tests, lint, a debug APK, and a signed release APK when the `DOABLE_KEYSTORE_BASE64` and `DOABLE_KEYSTORE_PASSWORD` secrets are set. Every release must be signed with the same key, or phones refuse the update.
+
 ## Repository and install
 
 - The integration lives in a root `custom_components/doable/` folder, as the HA Marketplace (formerly HACS) requires. Households install it with Marketplace > Add from link and the repository URL.
