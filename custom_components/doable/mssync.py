@@ -521,6 +521,20 @@ class MsSync:
             return t is not None and not t["deleted"] and t["list_id"] == list_id
 
         refetch = False
+        skipped = 0
+        hold_delta = False
+
+        async def guarded(work, *args, from_remote: bool) -> None:
+            """One task's Graph writes. A task To Do rejects is retried next round, not the whole list."""
+            nonlocal skipped, hold_delta
+            try:
+                await work(*args)
+            except GraphError as err:
+                if isinstance(err, AuthError) or err.status in (401, 403, 429) or err.status >= 500:
+                    raise
+                _LOGGER.warning("Microsoft To Do rejected a change to one task (%s); trying it again next round", err)
+                skipped += 1
+                hold_delta = hold_delta or from_remote
 
         def gone_here(tid: str, rid: str) -> None:
             """A paired task no longer in this list in Do-able.
@@ -557,7 +571,7 @@ class MsSync:
             if not live_here(tid):
                 gone_here(tid, r["id"])
                 continue
-            await ctx.reconcile(tasks[tid], r, maps[tid])
+            await guarded(ctx.reconcile, tasks[tid], r, maps[tid], from_remote=True)
 
         # New in Microsoft: pair with an unpaired task of the same title, or create one.
         free = [t for t in tasks.values() if live_here(t["id"]) and t["id"] not in maps and t["id"] not in done]
@@ -570,7 +584,7 @@ class MsSync:
             if match is not None:
                 free.remove(match)
                 done.add(match["id"])
-                await ctx.reconcile(match, r, None)
+                await guarded(ctx.reconcile, match, r, None, from_remote=True)
             else:
                 await ctx.create_local(r, fields)
 
@@ -582,7 +596,7 @@ class MsSync:
                 gone_here(tid, m["remote_id"])
                 continue
             if tasks[tid]["sync_rev"] > m["synced_rev"]:
-                await ctx.reconcile(tasks[tid], None, m)
+                await guarded(ctx.reconcile, tasks[tid], None, m, from_remote=False)
 
         # New in Do-able, except copies an earlier round made by mistake (a task listed twice
         # in one delta was created twice; only one of them is paired).
@@ -592,7 +606,7 @@ class MsSync:
                 _LOGGER.info("Removing a task Microsoft To Do sync created twice")
                 rnd.op(t["id"], "delete", "task", t["id"])
                 continue
-            await ctx.create_remote(t)
+            await guarded(ctx.create_remote, t, from_remote=False)
 
         await self._mutate(user_id, rnd)
         # Keep only pairings whose changes were applied in Do-able. A task that failed to be
@@ -623,10 +637,14 @@ class MsSync:
 
         if rnd.failed:
             problem = problem or f"{len(rnd.failed_owners)} tasks from To Do not saved in list {pair['name']}"
+        if skipped:
+            problem = problem or (
+                f"{skipped} task{'s' if skipped > 1 else ''} couldn't sync with To Do in list {pair['name']}"
+            )
         # Read the same changes again next round when anything went wrong, so nothing is skipped.
         if refetch:
             next_link = None
-        elif rnd.failed:
+        elif rnd.failed or hold_delta:
             next_link = pair["delta_link"]
         else:
             next_link = delta_link or pair["delta_link"]
@@ -636,6 +654,13 @@ class MsSync:
             len(items), len(rnd.ops), len(rnd.failed), deleted, len(rnd.remote_deletes) - deleted,
         )
         return problem
+
+
+def _must_replace(to_remote: dict[str, Any], merged: dict[str, Any], remote: dict[str, Any]) -> bool:
+    """True when a change can only reach To Do by replacing the task (Graph can't update a repeat)."""
+    if "recurrence" in to_remote and msgraph.pattern_from_rrule(merged["recurrence"], merged["due"]) is not KEEP:
+        return True
+    return "due" in to_remote and remote.get("recurrence") is not None
 
 
 def _sync_copy(t: dict[str, Any], paired: list[dict[str, Any]], user_id: str) -> bool:
@@ -708,7 +733,8 @@ class _ListContext:
         remote = msgraph.task_from_remote(r, self.tz) if r is not None else dict(m["snapshot"])  # type: ignore[index]
         merged, to_local, to_remote = msgraph.merge(TASK_FIELDS, m["snapshot"] if m else None, local, remote)
         remote_id = r["id"] if r is not None else m["remote_id"]  # type: ignore[index]
-        if to_remote:
+        replace = bool(to_remote) and _must_replace(to_remote, merged, remote)
+        if to_remote and not replace:
             await self.client.request("PATCH", f"{self.base_url}/{remote_id}", self._remote_body(to_remote, merged))
         values, base = self._local_values(t, to_local, r)
         if values:
@@ -717,9 +743,67 @@ class _ListContext:
             self._reminder_op(t["id"], to_local["reminder"])
         items = await self._checklist(r, remote_id)
         await self._steps(t, remote_id, items)
+        if replace:
+            remote_id = await self.replace_remote(t, merged, r, remote_id)
         self.rnd.tasks.append(
             {"task_id": t["id"], "list_id": self.list_id, "remote_id": remote_id, "synced_rev": t["sync_rev"], "snapshot": merged}
         )
+
+    async def replace_remote(
+        self, t: dict[str, Any], merged: dict[str, Any], r: dict[str, Any] | None, old_id: str
+    ) -> str:
+        """Put a new copy of a task in To Do in place of the old one; returns its id.
+
+        Graph rejects any update to a task's repeat, and moves a repeating task to its next
+        occurrence instead of taking a new due date, but it creates repeating tasks fine. The old
+        copy is deleted only once the new one and its steps exist. merged is updated to what To Do
+        stored.
+        """
+        old_url = f"{self.base_url}/{old_id}"
+        old = r if r is not None and "body" in r else await self.client.request("GET", old_url)
+        body = msgraph.task_to_remote(merged, self.tz, merged["due"])
+        if body.get("recurrence") is None:
+            body.pop("recurrence", None)
+        if not merged["reminder"]:
+            body.pop("isReminderOn", None)
+        if merged["notes"] is KEEP and old.get("body"):
+            body["body"] = old["body"]  # To Do's formatted notes, which Do-able can't read
+        if old.get("categories"):
+            body["categories"] = old["categories"]
+        want = merged["due"]
+        created = await self.client.request("POST", self.base_url, body)
+        try:
+            got = msgraph.task_from_remote(created, self.tz)["due"]
+            if want and got != want and "recurrence" in body:
+                # To Do can shift a repeating task's due date by the time zone; UTC dates are kept.
+                await self.delete_remote(created["id"])
+                body["dueDateTime"] = {"dateTime": f"{want}T00:00:00", "timeZone": "UTC"}
+                created = await self.client.request("POST", self.base_url, body)
+                got = msgraph.task_from_remote(created, self.tz)["due"]
+            if got != want:
+                # Take To Do's date, so the two agree and the task is not replaced again next round.
+                _LOGGER.warning("Microsoft To Do stored a different due date for a repeating task; using it")
+                self.rnd.op(t["id"], "update", "task", t["id"], {"due": got}, {"due": t["due"]})
+                merged["due"] = got
+            items, _ = await self.client.get_all(f"{old_url}/checklistItems")
+            moved: dict[str, str] = {}
+            for i in items:
+                item = await self.client.request(
+                    "POST", f"{self.base_url}/{created['id']}/checklistItems",
+                    {"displayName": i.get("displayName") or "", "isChecked": bool(i.get("isChecked"))},
+                )
+                moved[i["id"]] = item["id"]
+            await self.delete_remote(old_id)
+        except Exception:
+            try:
+                await self.delete_remote(created["id"])
+            except Exception:  # noqa: BLE001
+                _LOGGER.warning("Could not remove a half-made copy of a task in Microsoft To Do")
+            raise
+        for s in self.rnd.steps:
+            if s["task_id"] == t["id"] and s["remote_id"] in moved:
+                s["remote_id"] = moved[s["remote_id"]]
+        return created["id"]
 
     def _reminder_op(self, task_id: str, at: str | None) -> None:
         if at:

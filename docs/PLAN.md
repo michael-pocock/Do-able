@@ -271,6 +271,8 @@ Two-way sync through the Microsoft Graph To Do API (works with personal accounts
 | checklistItems displayName, isChecked | `steps` title, done |
 
 - **Not synced:** My Day, list groups, list colour, categories, attachments, relative monthly/yearly repeats (kept as they are on each side).
+- **Repeat and due date changes from Do-able:** Graph rejects any update to a task's `recurrence` (400, "Error converting value … to type 'Microsoft.OData.Edm.Date'") and moves a repeating task to its next occurrence instead of taking a new `dueDateTime`. So when Do-able changes a task's repeat (including turning it off), or the due date of a repeating task, sync creates a new copy in To Do (with steps, categories and unreadable formatted notes copied from the old one), checks the stored due date (retrying with a UTC date if To Do shifted it, else taking To Do's date), and only then deletes the old copy. The Do-able task keeps its id. To Do's created date, attachments and My Day flag on that task are lost.
+- **Per-task failures:** a 4xx from Graph on one task (other than 401, 403, 429) skips that task; the rest of the list syncs, the delta is read again next round when the change came from To Do, and the status shows "N tasks couldn't sync with To Do in list X". Sign-in, throttling and server errors still stop the round.
 
 ## Roadmap
 
