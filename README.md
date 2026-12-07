@@ -32,3 +32,7 @@ All commands need a logged-in HA user and only ever return lists that user is a 
 | `doable/settings` | optional `values` | `settings` |
 
 An op is `{op: create|update|delete|restore, entity: list|task|step|reminder|my_day|list_pref, id, values, base}`. For `reminder` and `my_day` the id is the task id; for `list_pref` it is the list id.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
