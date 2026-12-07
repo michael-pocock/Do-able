@@ -7,7 +7,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/** One of my lists as Microsoft To Do sync sees it (doable/ms/lists). */
+/** One of my To Do lists (doable/ms/lists), or one Do-able list's sync status (doable/ms/list_status). */
 data class MsList(
     val listId: String?,
     val remoteId: String?,
@@ -16,27 +16,20 @@ data class MsList(
     val inbox: Boolean,
     val synced: Boolean,
 ) {
-    /** Where the list is now: in both apps, or only one of them. */
-    val where: String?
-        get() = when {
-            listId != null && remoteId != null -> null
-            listId != null -> "Only in Do-able"
-            else -> "Only in To Do"
-        }
-
     companion object {
         fun parse(result: JsonObject): List<MsList> =
-            result["lists"]?.jsonArray?.map { e ->
-                val o = e.jsonObject
-                fun s(key: String) = o[key]?.jsonPrimitive?.contentOrNull
-                MsList(
-                    listId = s("list_id"),
-                    remoteId = s("remote_id"),
-                    name = s("name") ?: "",
-                    icon = s("icon"),
-                    inbox = o["inbox"]?.jsonPrimitive?.booleanOrNull == true,
-                    synced = o["synced"]?.jsonPrimitive?.booleanOrNull == true,
-                )
-            } ?: emptyList()
+            result["lists"]?.jsonArray?.map { one(it.jsonObject) } ?: emptyList()
+
+        fun one(o: JsonObject): MsList {
+            fun s(key: String) = o[key]?.jsonPrimitive?.contentOrNull
+            return MsList(
+                listId = s("list_id"),
+                remoteId = s("remote_id"),
+                name = s("name") ?: "",
+                icon = s("icon"),
+                inbox = o["inbox"]?.jsonPrimitive?.booleanOrNull == true,
+                synced = o["synced"]?.jsonPrimitive?.booleanOrNull == true,
+            )
+        }
     }
 }

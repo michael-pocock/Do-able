@@ -187,7 +187,7 @@ fun TaskListScreen(
     LaunchedEffect(listId, isOwner) {
         if (kind == ListKind.LIST && listId != null && isOwner) {
             msList = withContext(Dispatchers.IO) {
-                runCatching { app.container.sync.msLists().firstOrNull { it.listId == listId } }.getOrNull()
+                runCatching { app.container.sync.msListStatus(listId) }.getOrNull()
             }
         }
     }
@@ -195,7 +195,7 @@ fun TaskListScreen(
         val l = msList ?: return
         msList = l.copy(synced = enabled)
         scope.launch {
-            val ok = withContext(Dispatchers.IO) { runCatching { app.container.sync.setMsListSync(l, enabled) }.isSuccess }
+            val ok = withContext(Dispatchers.IO) { runCatching { app.container.sync.setMsListSync(l.listId, null, enabled) }.isSuccess }
             snackbar.showSnackbar(
                 when {
                     !ok -> "Connect to Home Assistant and try again."

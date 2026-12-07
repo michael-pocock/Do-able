@@ -42,8 +42,9 @@ All commands need a logged-in HA user and only ever return lists that user is a 
 | `doable/ms/link` | none (links the caller's own Microsoft account) | `user_code`, `verification_uri`, `expires_at` |
 | `doable/ms/unlink` | none | `linked: false` |
 | `doable/ms/pause` | `paused` (bool; the caller's own sync; pausing stops a running round and keeps the link) | `paused` |
-| `doable/ms/lists` | none | `lists`: the caller's own lists on both sides (`list_id`, `remote_id`, `name`, `icon`, `inbox`, `synced`) |
-| `doable/ms/list_sync` | `list_id` or `remote_id`, `enabled` (the caller's own lists only; off unpairs without deleting) | `enabled` |
+| `doable/ms/lists` | none | `lists`: the caller's To Do lists (`list_id` when synced into Do-able, `remote_id`, `name`, `icon`, `inbox`, `synced`) |
+| `doable/ms/list_status` | `list_id` (the caller's own list) | `list_id`, `remote_id`, `synced` |
+| `doable/ms/list_sync` | `list_id` or `remote_id`, `enabled` (the caller's own lists only; off by `list_id` converts the list, off by `remote_id` removes the Do-able copy, never To Do's) | `enabled`, `removed` |
 | `doable/ms/sync` | none (starts the caller's round) | `status`: `started`, `paused` or `not_linked` |
 | `doable/users` | | `users[]` with `id`, `name` |
 | `doable/settings` | optional `values` | `settings` |
