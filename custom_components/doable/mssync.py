@@ -20,7 +20,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
-from . import msgraph
+from . import msgraph, quantity
 from .msgraph import KEEP, STEP_FIELDS, TASK_FIELDS, AuthError, GraphClient, GraphError
 from .positions import position_after
 from .store import DoableStore
@@ -546,6 +546,8 @@ class MsSync:
         rnd = _Round()
         done: set[str] = set()
         ctx = _ListContext(self, user_id, client, base_url, list_id, state, rnd)
+        lst = await self.store.async_read("get_list", list_id)
+        ctx.shopping = bool(lst and lst.get("kind") == "shopping")
 
         def live_here(tid: str) -> bool:
             t = tasks.get(tid)
@@ -610,7 +612,11 @@ class MsSync:
             if r["id"] in by_remote:
                 continue
             fields = msgraph.task_from_remote(r, self.tz)
-            same = [t for t in free if t["title"].strip() == fields["title"] and (t["completed_at"] is not None) == fields["done"]]
+            same = [
+                t for t in free
+                if quantity.join(t["title"], t.get("quantity")).strip() == fields["title"]
+                and (t["completed_at"] is not None) == fields["done"]
+            ]
             match = next((t for t in same if t["due"] == fields["due"]), same[0] if same else None)
             if match is not None:
                 free.remove(match)
@@ -728,6 +734,7 @@ class _ListContext:
         self.state = state
         self.rnd = rnd
         self.tz = sync.tz
+        self.shopping = False  # a shopping list: quantities travel in the title, "Milk (16 oz)"
         positions = [t["position"] for t in state["tasks"].values() if t["position"]]
         self.last_position = max(positions) if positions else None
 
@@ -747,6 +754,9 @@ class _ListContext:
             if field == "done":
                 values["completed_at"] = msgraph.completed_at_from_remote(r or {}, self.tz) if value else None
                 base["completed_at"] = t["completed_at"]
+            elif field == "title" and (self.shopping or t.get("quantity")):
+                values["title"], values["quantity"] = quantity.split(value)
+                base["title"], base["quantity"] = t["title"], t.get("quantity")
             else:
                 values[field] = value
                 base[field] = bool(t[field]) if field == "important" else t[field]
@@ -916,6 +926,8 @@ class _ListContext:
             "position": self.last_position,
             "important": fields["important"],
         }
+        if self.shopping:
+            values["title"], values["quantity"] = quantity.split(values["title"])
         snapshot = dict(fields)
         if fields["notes"] is not KEEP and fields["notes"]:
             values["notes"] = fields["notes"]

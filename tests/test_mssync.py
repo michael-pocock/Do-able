@@ -979,3 +979,33 @@ async def test_one_list_switch_at_a_time(hass, graph, make_client):  # noqa: F81
     assert list(await local_tasks(hass, user, costco_id)) == ["Tyres"]
     assert (await anna.ok("doable/ms/status"))["last_error"] is None
     await anna.ok("doable/ms/list_sync", remote_id=costco, enabled=False)
+
+
+async def test_shopping_quantity_travels_in_the_title(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    aldi = graph.add_list("Aldi")
+    graph.add_task(aldi, "Eggs (12)")
+    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    shop = new_id()
+    await write(hass, user, op("create", "list", shop, {"name": "Aldi", "kind": "shopping"}))
+    milk = new_id()
+    await write(hass, user, op("create", "task", milk, {"list_id": shop, "title": "Milk", "quantity": "16 oz", "position": "a"}))
+    await link(hass, user)
+    await round_(hass, user)
+    assert graph.titles(aldi) == ["Eggs (12)", "Milk (16 oz)"]
+    local = await local_tasks(hass, user, shop)
+    assert local["Eggs"]["quantity"] == "12" and local["Milk"]["quantity"] == "16 oz"
+
+    # A new quantity in Do-able, and one changed in To Do.
+    await write(hass, user, {**op("update", "task", milk, {"quantity": "2"}), "base": {"quantity": "16 oz"}})
+    _, eggs = graph.find("Eggs (12)")
+    eggs["title"] = "Eggs (6)"
+    graph.touch(eggs["id"])
+    await round_(hass, user)
+    assert graph.titles(aldi) == ["Eggs (6)", "Milk (2)"]
+    local = await local_tasks(hass, user, shop)
+    assert sorted(local) == ["Eggs", "Milk"] and local["Eggs"]["quantity"] == "6"
+    graph.writes.clear()
+    await round_(hass, user)
+    assert graph.writes == []

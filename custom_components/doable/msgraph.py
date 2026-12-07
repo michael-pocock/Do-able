@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+from . import quantity
+
 _LOGGER = logging.getLogger(__name__)
 
 LOGIN = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/{endpoint}"
@@ -344,7 +346,7 @@ def completed_at_from_remote(task: dict[str, Any], tz: ZoneInfo) -> str:
 
 def task_from_local(task: dict[str, Any], reminder: str | None) -> dict[str, Any]:
     return {
-        "title": _text(task["title"]),
+        "title": _text(quantity.join(task["title"], task.get("quantity"))),
         "notes": _text(task["notes"]),
         "important": bool(task["important"]),
         "due": task["due"],

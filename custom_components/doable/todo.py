@@ -17,6 +17,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import DoableConfigEntry
+from . import quantity
 from .const import DOMAIN, SIGNAL_CHANGED
 from .db import OpError
 from .store import DoableStore
@@ -94,10 +95,12 @@ class DoableTodoList(TodoListEntity):
 
     async def _refresh(self) -> None:
         tasks = await self._store.async_read("list_tasks", self.list_id)
+        lst = await self._store.async_read("get_list", self.list_id)
+        self._shopping = bool(lst and lst.get("kind") == "shopping")
         self._attr_todo_items = [
             TodoItem(
                 uid=t["id"],
-                summary=t["title"],
+                summary=quantity.join(t["title"], t.get("quantity")),
                 status=TodoItemStatus.COMPLETED if t["completed_at"] else TodoItemStatus.NEEDS_ACTION,
                 due=date.fromisoformat(t["due"]) if t["due"] else None,
                 description=t["notes"] or None,
@@ -107,11 +110,12 @@ class DoableTodoList(TodoListEntity):
         if self.hass is not None and self.entity_id:
             self.async_write_ha_state()
 
-    @staticmethod
-    def _values(item: TodoItem) -> dict[str, Any]:
+    def _values(self, item: TodoItem) -> dict[str, Any]:
         values: dict[str, Any] = {}
         if item.summary is not None:
             values["title"] = item.summary
+            if getattr(self, "_shopping", False):
+                values["title"], values["quantity"] = quantity.split(item.summary)
         if item.status is not None:
             values["completed_at"] = (
                 datetime.now(UTC).isoformat(timespec="seconds")
