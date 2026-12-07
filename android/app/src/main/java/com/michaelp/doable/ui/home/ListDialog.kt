@@ -1,5 +1,7 @@
 package com.michaelp.doable.ui.home
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,6 +58,7 @@ val LIST_ICONS = listOf(
 
 /** List colours, stored by name on the server (the list's `color`). */
 val LIST_COLORS = listOf(
+    "darkblue" to Color(0xFF1F5FBF),
     "blue" to Color(0xFF6F82D6),
     "purple" to Color(0xFFB273B8),
     "pink" to Color(0xFFDB6A8C),
@@ -172,7 +175,7 @@ fun ListDialog(
                     }
                 } else {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ColorDot(null, DoableColors.Accent, selected = color == null) { color = null }
+                        NoColorDot(selected = color == null) { color = null }
                         LIST_COLORS.forEach { (key, value) ->
                             ColorDot(key, value, selected = color == key) { color = key }
                         }
@@ -187,14 +190,34 @@ fun ListDialog(
     )
 }
 
+/** The default, no list colour: an empty circle with a line through it. */
 @Composable
-private fun ColorDot(key: String?, color: Color, selected: Boolean, onClick: () -> Unit) {
+private fun NoColorDot(selected: Boolean, onClick: () -> Unit) {
+    val line = MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        Modifier
+            .size(36.dp)
+            .border(2.dp, line, CircleShape)
+            .drawBehind {
+                if (!selected) {
+                    val inset = size.width * 0.22f
+                    drawLine(line, Offset(size.width - inset, inset), Offset(inset, size.height - inset), strokeWidth = 2.dp.toPx())
+                }
+            }
+            .clickable(onClickLabel = "No colour", onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (selected) Icon(Icons.Filled.Check, "No colour, selected", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun ColorDot(key: String, color: Color, selected: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .size(36.dp)
             .background(color, CircleShape)
-            .then(if (key == null) Modifier.border(2.dp, MaterialTheme.colorScheme.surface, CircleShape) else Modifier)
-            .clickable(onClickLabel = key ?: "default colour", onClick = onClick),
+            .clickable(onClickLabel = key, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (selected) Icon(Icons.Filled.Check, "Selected", tint = Color.White, modifier = Modifier.size(20.dp))
