@@ -41,7 +41,8 @@ All commands need a logged-in HA user and only ever return lists that user is a 
 | `doable/ms/status` | none | `configured`, `linked`, `account`, `last_sync`, `last_error`, `syncing`, `pending` (a sign-in code) |
 | `doable/ms/link` | none (links the caller's own Microsoft account) | `user_code`, `verification_uri`, `expires_at` |
 | `doable/ms/unlink` | none | `linked: false` |
-| `doable/ms/sync` | none (starts the caller's round) | `status`: `started` or `not_linked` |
+| `doable/ms/pause` | `paused` (bool; the caller's own sync; pausing stops a running round and keeps the link) | `paused` |
+| `doable/ms/sync` | none (starts the caller's round) | `status`: `started`, `paused` or `not_linked` |
 | `doable/users` | | `users[]` with `id`, `name` |
 | `doable/settings` | optional `values` | `settings` |
 

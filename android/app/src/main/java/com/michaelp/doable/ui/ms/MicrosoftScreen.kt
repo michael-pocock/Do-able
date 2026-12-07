@@ -47,7 +47,9 @@ import com.michaelp.doable.net.CommandException
 import com.michaelp.doable.ui.theme.DoableColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -65,6 +67,7 @@ data class MsStatus(
     val lastSync: String?,
     val lastError: String?,
     val syncing: Boolean,
+    val paused: Boolean = false,
     val code: String?,
     val verificationUri: String?,
     val codeError: String?,
@@ -81,6 +84,7 @@ data class MsStatus(
                 lastSync = s(o, "last_sync"),
                 lastError = s(o, "last_error"),
                 syncing = b("syncing"),
+                paused = b("paused"),
                 code = s(pending, "user_code"),
                 verificationUri = s(pending, "verification_uri"),
                 codeError = s(pending, "error"),
@@ -109,11 +113,11 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
             .getOrNull() ?: status
     }
 
-    fun run(command: String, after: (JsonObject) -> Unit = {}) {
+    fun run(command: String, args: Map<String, JsonElement> = emptyMap(), after: (JsonObject) -> Unit = {}) {
         scope.launch {
             busy = true
             try {
-                after(sync.microsoft(command))
+                after(sync.microsoft(command, args))
             } catch (e: CommandException) {
                 error = e.message
             } catch (e: Exception) {
@@ -168,6 +172,8 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
                     Text("Linked to ${s.account?.takeIf { it.isNotBlank() } ?: "your Microsoft account"}", fontWeight = FontWeight.SemiBold)
                     Text(
                         when {
+                            s.paused -> "Sync is paused. Nothing changes on either side until you resume." +
+                                (s.lastSync?.let { " Last synced ${formatTime(it)}." } ?: "")
                             s.syncing -> "Syncing now…"
                             s.lastSync != null -> "Last synced ${formatTime(s.lastSync)}"
                             else -> "Not synced yet"
@@ -184,9 +190,18 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Button(onClick = { run("sync") { refreshes++ } }, enabled = !busy && !s.syncing) { Text("Sync now") }
-                        OutlinedButton(onClick = { confirmUnlink = true }, enabled = !busy) { Text("Unlink") }
+                        if (s.paused) {
+                            Button(onClick = { run("pause", mapOf("paused" to JsonPrimitive(false))) { refreshes++ } }, enabled = !busy) {
+                                Text("Resume sync")
+                            }
+                        } else {
+                            Button(onClick = { run("sync") { refreshes++ } }, enabled = !busy && !s.syncing) { Text("Sync now") }
+                            OutlinedButton(onClick = { run("pause", mapOf("paused" to JsonPrimitive(true))) { refreshes++ } }, enabled = !busy) {
+                                Text("Pause sync")
+                            }
+                        }
                     }
+                    TextButton(onClick = { confirmUnlink = true }, enabled = !busy) { Text("Unlink", color = MaterialTheme.colorScheme.error) }
                 }
             }
         }

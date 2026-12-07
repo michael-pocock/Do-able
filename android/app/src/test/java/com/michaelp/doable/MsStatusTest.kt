@@ -6,6 +6,7 @@ import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MsStatusTest {
@@ -20,5 +21,11 @@ class MsStatusTest {
         assertEquals("anna@example.com", linked.account)
         assertNull(linked.lastError)
         assertNull(linked.code)
+    }
+
+    @Test
+    fun readsPaused() {
+        assertTrue(parse("""{"configured":true,"linked":true,"paused":true}""").paused)
+        assertFalse(parse("""{"configured":true,"linked":true}""").paused)
     }
 }

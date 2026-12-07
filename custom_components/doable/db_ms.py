@@ -77,7 +77,12 @@ class MsTables:
         return dict(row) if row else None
 
     def ms_linked_users(self) -> list[str]:
-        return [r[0] for r in self.conn.execute("SELECT user_id FROM ms_accounts ORDER BY user_id")]
+        """People whose rounds run: linked and not paused."""
+        return [r[0] for r in self.conn.execute("SELECT user_id FROM ms_accounts WHERE paused = 0 ORDER BY user_id")]
+
+    def ms_set_paused(self, user_id: str, paused: bool) -> bool:
+        cur = self.conn.execute("UPDATE ms_accounts SET paused = ? WHERE user_id = ?", (int(paused), user_id))
+        return cur.rowcount > 0
 
     def ms_link(self, user_id: str, refresh_token: str, account: str) -> None:
         now = datetime.now(UTC).replace(microsecond=0).isoformat()

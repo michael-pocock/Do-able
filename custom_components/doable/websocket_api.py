@@ -39,6 +39,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_ms_status,
         ws_ms_link,
         ws_ms_unlink,
+        ws_ms_pause,
         ws_ms_sync,
         ws_users,
         ws_settings,
@@ -274,6 +275,18 @@ async def ws_ms_unlink(hass, connection, msg) -> None:
     connection.send_result(msg["id"], {"linked": False})
 
 
+@websocket_api.websocket_command({vol.Required("type"): "doable/ms/pause", vol.Required("paused"): bool})
+@websocket_api.async_response
+async def ws_ms_pause(hass, connection, msg) -> None:
+    """Pause or resume the person's own sync. Pausing keeps the link and pairings, unlike unlinking."""
+    user_id = _user_id(connection)
+    sync = _ms(hass)
+    if sync is None or not await sync.async_pause(user_id, msg["paused"]):
+        connection.send_error(msg["id"], "not_linked", "Microsoft To Do is not linked")
+        return
+    connection.send_result(msg["id"], {"paused": msg["paused"]})
+
+
 @websocket_api.websocket_command({vol.Required("type"): "doable/ms/sync"})
 @websocket_api.async_response
 async def ws_ms_sync(hass, connection, msg) -> None:
@@ -283,8 +296,12 @@ async def ws_ms_sync(hass, connection, msg) -> None:
     if sync is None or not sync.configured:
         connection.send_error(msg["id"], "not_configured", "Microsoft To Do sync is not set up in Home Assistant")
         return
-    if not (await sync.async_status(user_id))["linked"]:
+    status = await sync.async_status(user_id)
+    if not status["linked"]:
         connection.send_result(msg["id"], {"status": "not_linked"})
+        return
+    if status.get("paused"):
+        connection.send_result(msg["id"], {"status": "paused"})
         return
     hass.async_create_background_task(sync.async_sync_user(user_id), "doable microsoft sync")
     connection.send_result(msg["id"], {"status": "started"})

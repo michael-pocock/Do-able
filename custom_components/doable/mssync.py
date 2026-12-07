@@ -103,6 +103,8 @@ class MsSync:
             if pending.get("task"):
                 pending["task"].cancel()
         self._pending.clear()
+        for task in self._rounds.values():
+            task.cancel()  # a reload must not leave an old round running beside a new one
 
     async def _tick(self, _now=None) -> None:
         await self.async_sync_all()
@@ -130,7 +132,12 @@ class MsSync:
         if self._lock(user_id).locked():
             out["syncing"] = True
         if account:
-            out.update(account=account["account"], last_sync=account["last_sync"], last_error=account["last_error"])
+            out.update(
+                account=account["account"],
+                last_sync=account["last_sync"],
+                last_error=account["last_error"],
+                paused=bool(account.get("paused")),
+            )
         if pending and pending.get("user_code"):
             out["pending"] = {
                 "user_code": pending["user_code"],
@@ -167,6 +174,17 @@ class MsSync:
         pending["task"] = self.hass.async_create_background_task(wait(), "doable microsoft link")
         self._pending[user_id] = pending
         return {k: pending[k] for k in ("user_code", "verification_uri", "expires_at")}
+
+    async def async_pause(self, user_id: str, paused: bool) -> bool:
+        """Pause or resume the person's sync; pausing stops a running round. False if not linked."""
+        if not await self.store.async_read("ms_set_paused", user_id, paused):
+            return False
+        running = self._rounds.get(user_id)
+        if paused and running is not None:
+            running.cancel()
+        if not paused:
+            self.hass.async_create_background_task(self.async_sync_user(user_id), "doable microsoft sync")
+        return True
 
     async def async_unlink(self, user_id: str) -> None:
         pending = self._pending.pop(user_id, None)
@@ -214,6 +232,8 @@ class MsSync:
         account = await self.store.async_read("ms_account", user_id)
         if account is None:
             return {"status": "not_linked"}
+        if account.get("paused"):
+            return {"status": "paused"}
         started = time.monotonic()
         self._syncing = True
         try:

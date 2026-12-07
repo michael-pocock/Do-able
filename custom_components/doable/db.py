@@ -32,7 +32,7 @@ from .positions import position_after
 # Sort keys grow when tasks are inserted between others; see positions.py.
 MAX_POSITION = 255
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 MIGRATIONS: dict[int, str] = {
     1: """
@@ -153,6 +153,8 @@ MIGRATIONS: dict[int, str] = {
     );
     """,
     3: MS_SCHEMA,
+    # A person can pause Microsoft To Do sync and keep their pairings.
+    4: "ALTER TABLE ms_accounts ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
 }
 
 
