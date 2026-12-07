@@ -1,0 +1,24 @@
+"""Constants for Do-able."""
+
+from __future__ import annotations
+
+import uuid
+
+DOMAIN = "doable"
+DB_FILENAME = "doable.db"
+
+# Sent with the set of list ids that changed, after every committed write.
+SIGNAL_CHANGED = f"{DOMAIN}_changed"
+
+# Changes log and idempotency records older than this are pruned.
+RETENTION_DAYS = 90
+
+# Namespace for ids that phones must be able to derive offline.
+ID_NAMESPACE = uuid.UUID("6f6d1d0e-4c55-4b8e-9d4e-2f0b5f6a1c01")
+
+MAX_OPS_PER_MUTATION = 500
+MAX_SETTINGS = 50
+MAX_SETTING_BYTES = 2048
+
+ROLE_OWNER = "owner"
+ROLE_MEMBER = "member"

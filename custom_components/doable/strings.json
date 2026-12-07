@@ -1,0 +1,13 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Do-able",
+        "description": "Set up Do-able, the household to-do lists. Lists are stored in doable.db in your config folder."
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Do-able is already set up."
+    }
+  }
+}

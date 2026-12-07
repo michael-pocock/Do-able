@@ -32,7 +32,7 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Smart lists | Show or hide each smart list | Per-user setting | 2 |
 | Tasks | Title, complete, star | Core fields | 1 |
 | Tasks | Due date | `due` (date) | 1 |
-| Tasks | Reminder at date and time | `reminder_at` (datetime), alarm scheduled on the phone | 1 |
+| Tasks | Reminder at date and time | Per-user `reminders` row (datetime), alarm scheduled on that person's phone | 1 |
 | Tasks | Repeat: daily, weekdays, weekly, monthly, yearly, custom | iCalendar RRULE string | 1 |
 | Tasks | Steps (subtasks) with progress "1 of 3" | Ordered `steps`, each with title and done | 1 |
 | Tasks | Promote a step to a task | Server command | 3 |
@@ -106,30 +106,35 @@ The app uses the same public HTTPS address as the Companion app: HA behind nginx
 
 The app uses HA's standard OAuth2 login flow (the same one the Companion app uses): the user signs in once (password + MFA) in a browser tab, the app receives a refresh token, stores it encrypted (Android Keystore), and silently exchanges it for 30-minute access tokens. No long-lived access tokens, no certificate pinning. Re-login only if the token is revoked from the HA profile page.
 
+**Client id (needed before the Android app):** HA's login follows IndieAuth: the `client_id` is a URL, and a redirect to the app (`doable://auth-callback`) is only accepted if it is on the same host as the `client_id`, or if the page at the `client_id` lists it with `<link rel="redirect_uri" href="doable://auth-callback">`. HA's own Companion apps are special-cased in HA's code; Do-able is not. So Do-able needs a small static page that HA can fetch, for example on GitHub Pages. HA fetches it from the server at login time, so it must be reachable from the HA host. Decide where before starting the app (see Open questions).
+
 ## Data model
 
 Data lives in one SQLite file in HA's config folder (`/config/doable.db`, WAL mode), so HA backups include it. Use Python's built-in `sqlite3` through `hass.async_add_executor_job`; no extra dependencies. Every write bumps a household-wide revision counter, which drives sync.
 
 | Table | Key fields | Notes |
 | --- | --- | --- |
-| `lists` | id, name, icon, color, owner_id, expose_entity, created_at, rev, deleted | Shared data; `deleted` is a tombstone so offline phones learn about deletes |
-| `list_members` | list_id, user_id, role | Role is `owner` or `member`; user_id is the HA user id |
-| `list_prefs` | user_id, list_id, group_id, position, sort, show_completed | Per-user view of a list |
+| `lists` | id, name, icon, color, owner_id, inbox_of, expose_entity, created_at, rev, deleted | Shared data; `deleted` is a tombstone so offline phones learn about deletes |
+| `list_members` | list_id, user_id, role, rev, removed | Role is `owner` or `member`; user_id is the HA user id; `removed` is kept so the removed person's phone learns about it |
+| `list_prefs` | user_id, list_id, group_id, position, sort, show_completed, rev | Per-user view of a list |
 | `groups` | id, user_id, name, position | List groups are personal, as in To Do |
-| `tasks` | id, list_id, title, notes, important, due, reminder_at, recurrence, assignee, position, created_at, created_by, completed_at, completed_by, rev, deleted | `completed_at` set means done; `recurrence` is an RRULE such as `FREQ=WEEKLY;BYDAY=MO,WE` |
-| `steps` | id, task_id, title, done, position, rev | Ordered by `position` |
-| `my_day` | user_id, task_id, date | Per user: each person plans their own day, even on shared lists |
+| `tasks` | id, list_id, title, notes, important, due, recurrence, assignee, position, created_at, created_by, completed_at, completed_by, rev, deleted | `completed_at` set means done; `recurrence` is an RRULE such as `FREQ=WEEKLY;BYDAY=MO,WE` |
+| `steps` | id, task_id, title, done, position, rev, deleted | Ordered by `position` |
+| `reminders` | user_id, task_id, remind_at, rev, deleted | Per user, as in To Do: on a shared list only the person who set a reminder is reminded |
+| `my_day` | user_id, task_id, date, rev, deleted | Per user: each person plans their own day, even on shared lists. `date` is the phone's local date, so "clears at midnight" needs no server time zone |
 | `categories` | id, name, color | One set per household |
 | `task_categories` | task_id, category_id | Many to many |
 | `attachments` | id, task_id, filename, mime, size, path | Files under `/config/doable/files/` (never `/config/www`) |
-| `user_settings` | user_id, key, value | Smart list toggles, add-on-top, completion sound |
+| `user_settings` | user_id, key, value, rev | Smart list toggles, add-on-top, completion sound |
 | `linked_lists` | user_id, entity_id, position, group_id | Each person's chosen linked HA lists |
-| `changes` | rev, entity, entity_id, fields, user_id, at | Change log for delta sync; pruned after 90 days |
+| `changes` | rev, entity, entity_id, op, list_id, prev_list_id, scope_user, target_user, fields, user_id, at | Change log for delta sync; pruned after 90 days. `list_id`/`prev_list_id` decide who may see a change, `scope_user` marks per-user rows (My Day, reminders, prefs, settings), `target_user` is the person added to or removed from a list |
 | `applied_mutations` | client_id, rev, at | Idempotency: a retried change is applied only once |
 
-- **Ids:** UUIDs generated by the client, so offline-created items keep their id.
-- **Repeating tasks** behave like To Do: completing one marks it done and creates the next occurrence as a new task, with steps reset, categories copied and the due date and reminder moved forward.
+- **Ids:** UUIDs generated by the client, so offline-created items keep their id. The next occurrence of a repeating task gets the derived id `uuid5(namespace, "next:" + task_id)` so a phone can create it offline with the same id. The inbox list is created by the server on first bootstrap with a random id (a derived inbox id could be claimed by another user first).
+- **Every synced row has `rev`**, and every row that can be deleted has a tombstone (`deleted` or `removed`), so deletes reach phones that were offline.
+- **Repeating tasks** behave like To Do: completing one marks it done and creates the next occurrence as a new task, with steps reset, categories copied and the due date and everyone's reminders moved forward. The server creates it; the phone may create the same id optimistically.
 - **Positions** are fractional strings (for example `a0`, `a0V`, `a1`), so a drag writes one row instead of renumbering the list.
+- **Threading:** one SQLite connection, used only from one dedicated worker thread (a single-thread executor owned by the integration), so writes never race and SQLite never reports "database is locked". Not HA's shared executor pool.
 - **Local lists** use the same tables in the phone's Room database, with `kind = local`; their changes never enter the outbox.
 
 ## API
@@ -139,12 +144,12 @@ The app talks to HA over HA's own websocket connection, using custom commands re
 | Command | Sends | Returns |
 | --- | --- | --- |
 | `doable/bootstrap` | nothing | Everything the user can see, plus the current `rev` |
-| `doable/changes` | `since_rev` | Changes after that revision visible to this user, or `reset: true` if the log was pruned |
+| `doable/changes` | `since_rev` | Current rows of everything changed after that revision that this user may see, `gone` ids for items that left their view, `revoked` lists, the full contents of newly shared lists, the new `rev`; or `reset: true` if the log was pruned |
 | `doable/subscribe` | nothing | A live stream: one event per change the user may see, with its `rev` |
 | `doable/mutate` | `client_id`, a list of ops (create, update, delete) with base values | Per op: `applied` with new `rev`, or `conflict` with the server's current values |
-| `doable/share` | `list_id`, `user_ids`, role | The updated member list |
+| `doable/share` | `list_id`, `user_ids` (the full set of members besides the owner; owner only), optional `expose_entity` | The updated member list |
 | `doable/users` | nothing | HA users who can be added to lists (people, not system users) |
-| `doable/settings` | key and value | The user's settings |
+| `doable/settings` | key and value (or nothing, to read) | The user's settings |
 | `POST /api/doable/files` | multipart file, `task_id` | Attachment record (25 MB limit) |
 | `GET /api/doable/files/{id}` | nothing | The file (as a download), after a membership check |
 
@@ -164,6 +169,15 @@ Conflicts are detected per field, not per task, so two people editing different 
 4. The server compares each changed field's base with its current value. Equal: applied. Different: that field is a conflict; the other fields still apply.
 5. Every phone with the app open receives the result through `subscribe` within a second.
 
+**Losing access**
+
+The membership check filters by who is on a list now, so leaving a list needs its own events, or the person's phone would keep a stale copy forever.
+
+- **Removed from a list:** the removal is logged with `target_user`; that person gets one `revoked` event for the list and their phone deletes it and its tasks.
+- **Task moved to a list you can't see:** the move is logged with `prev_list_id`; members of the old list who are not members of the new one get the task id in `gone`.
+- **Added to a list:** that person's next `changes` (or `subscribe` event) carries the whole list, since its history is older than their `since_rev`.
+- `subscribe` events are built by the same function as `changes`, so the one permission check covers both.
+
 **Conflict rules**
 
 | Case | Result |
@@ -179,9 +193,9 @@ Conflicts are detected per field, not per task, so two people editing different 
 
 ## Reminders and notifications
 
-- **Own reminders:** the app schedules an exact alarm (`AlarmManager`) for every task with a `reminder_at`. It rings offline and survives reboots. Notification buttons: Complete, Snooze 1 hour, Open. Android 14+ needs the exact-alarm permission: ask on first reminder, fall back to inexact alarms.
+- **Own reminders:** reminders are per person (`reminders` table). The app schedules an exact alarm (`AlarmManager`) for each of the user's own reminders. It rings offline and survives reboots. Notification buttons: Complete, Snooze 1 hour, Open. Android 14+ needs the exact-alarm permission: ask on first reminder, fall back to inexact alarms.
 - **Shared activity:** when a task is assigned to you, or someone completes a task on a shared list, the integration calls HA's `notify.mobile_app_<phone>` service for the members who opted in. Keep notification text short (it may pass through Google's push service). Tapping opens our app on that task.
-- **Automations:** at each reminder time the integration fires an HA event, `doable_reminder`.
+- **Automations:** at each reminder time the integration fires an HA event, `doable_reminder`, with the task and user (phase 2).
 - **Per-user control:** each person chooses which shared-activity notifications they get.
 
 ## Android app architecture
@@ -200,6 +214,12 @@ A single-activity Kotlin app where the local database is the only thing the scre
 | Recurrence | A small RRULE library | Shows "Every 2 weeks on Mon, Wed" and computes the next date |
 
 Installed from a signed APK; no Play Store account needed. Keep the signing key safe.
+
+## Repository and install
+
+- The integration lives in a root `custom_components/doable/` folder, as the HA Marketplace (formerly HACS) requires. Households install it with Marketplace > Add from link and the repository URL.
+- CI runs hassfest, the Marketplace repository check and the tests on every push.
+- A dev container runs a throwaway HA with the integration linked in, on port 8123 of the dev machine, never the live server.
 
 Screen designs (static HTML mockups, 390x844) are in `docs/designs/`: Home, My Day, a shared list with a conflict notice, Task detail, Share a list. Look: Figtree font, warm My Day tint (#FBF3E6), green shared-list tint (#EAF4EE), accent blue #1F5FBF, star orange #C2410C. They reference a `support.js` from the design tool, so read the markup rather than opening them in a browser.
 
@@ -247,6 +267,7 @@ Import through the Microsoft Graph To Do API (works with personal accounts), onc
 
 ## Open questions
 
+- Where to host the login `client_id` page (GitHub Pages needs a public repo or a paid plan for a private one; any static host works).
 - Should people without an HA account get access? (Would need HA users created for them.)
 - App icon.
 - Is 25 MB per attachment right for the HA disk?

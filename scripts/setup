@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Install a test Home Assistant and the test tools. Never points at the live server.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+python3 -m pip install --upgrade pip
+python3 -m pip install -r requirements_test.txt
