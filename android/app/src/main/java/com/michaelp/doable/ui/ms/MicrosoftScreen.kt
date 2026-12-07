@@ -120,11 +120,13 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
         if (status?.linked == true) runCatching { sync.msLists() }.onSuccess { lists = it }
     }
 
-    fun switchList(list: MsList, enabled: Boolean) {
+    /** convert keeps the Do-able list (and its sharing) and only stops syncing it. */
+    fun switchList(list: MsList, enabled: Boolean, convert: Boolean = false) {
         lists = lists.map { if (it == list) it.copy(synced = enabled) else it }
         scope.launch {
             try {
-                sync.setMsListSync(null, list.remoteId, enabled)
+                if (convert && list.listId != null) sync.setMsListSync(list.listId, null, false)
+                else sync.setMsListSync(null, list.remoteId, enabled)
             } catch (e: Exception) {
                 error = "Couldn't change “${list.name}”. Connect to Home Assistant and try again."
             }
@@ -224,9 +226,7 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
                     if (lists.isNotEmpty()) {
                         Text("Lists", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "These are your Microsoft To Do lists. Switch one off to remove it from Do-able; To Do keeps " +
-                                "it. Switch it on to bring it back. To keep a list in Do-able but stop syncing it, use " +
-                                "Stop syncing with To Do in the list's menu.",
+                            "Your Microsoft To Do lists. Switch one off to remove or convert it. Switch it on to sync it again.",
                             color = DoableColors.Muted,
                         )
                         lists.forEach { l ->
@@ -251,16 +251,25 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
         val name = (l.icon?.let { "$it " } ?: "") + l.name
         AlertDialog(
             onDismissRequest = { confirmRemove = null },
-            title = { Text("Remove “$name” from Do-able?") },
+            title = { Text("Stop syncing “$name”?") },
             text = {
                 Text(
-                    if (l.inbox) "Tasks stays in Do-able but stops syncing. Microsoft To Do keeps its list."
-                    else "The list and its tasks leave Do-able. Microsoft To Do keeps them. A list you share " +
-                        "with others stays in Do-able and only stops syncing.",
+                    if (l.inbox) "Convert keeps Tasks in Do-able without syncing.\n\nTo Do keeps its copy."
+                    else "Remove deletes it from Do-able, for everyone it's shared with.\n\n" +
+                        "Convert keeps it in Do-able, with its sharing, without syncing.\n\nTo Do keeps its copy either way.",
                 )
             },
-            confirmButton = { TextButton(onClick = { confirmRemove = null; switchList(l, false) }) { Text("Remove") } },
-            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Cancel") } },
+            confirmButton = {
+                Row {
+                    TextButton(onClick = { confirmRemove = null }) { Text("Cancel") }
+                    TextButton(onClick = { confirmRemove = null; switchList(l, false, convert = true) }) { Text("Convert") }
+                    if (!l.inbox) {
+                        TextButton(onClick = { confirmRemove = null; switchList(l, false) }) {
+                            Text("Remove", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            },
         )
     }
 
