@@ -1,0 +1,21 @@
+name: Probe versions
+on:
+  push:
+    branches: [android-app]
+    paths: [.github/workflows/probe.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Latest stable versions
+        run: |
+          g() { v=$(curl -sL "https://dl.google.com/dl/android/maven2/$1/maven-metadata.xml" | grep -o '<version>[^<]*' | sed 's/<version>//' | grep -viE 'alpha|beta|rc|dev' | sort -V | tail -1); echo "$v $1"; }
+          c() { v=$(curl -sL "https://repo.maven.apache.org/maven2/$1/maven-metadata.xml" | grep -o '<version>[^<]*' | sed 's/<version>//' | grep -viE 'alpha|beta|rc|dev|M[0-9]' | sort -V | tail -1); echo "$v $1"; }
+          for a in com/android/tools/build/gradle androidx/compose/compose-bom androidx/room/room-runtime androidx/work/work-runtime-ktx androidx/activity/activity-compose androidx/navigation/navigation-compose androidx/lifecycle/lifecycle-runtime-compose androidx/lifecycle/lifecycle-viewmodel-compose androidx/browser/browser androidx/datastore/datastore-preferences androidx/core/core-ktx androidx/compose/material3/material3 androidx/compose/material/material-icons-extended androidx/glance/glance-appwidget androidx/test/ext/junit; do g $a; done
+          for a in com/squareup/okhttp3/okhttp org/jetbrains/kotlinx/kotlinx-coroutines-core org/jetbrains/kotlinx/kotlinx-serialization-json org/jetbrains/kotlin/kotlin-gradle-plugin com/google/devtools/ksp/com.google.devtools.ksp.gradle.plugin junit/junit org/robolectric/robolectric com/squareup/okhttp3/mockwebserver; do c $a; done
+          curl -sL https://plugins.gradle.org/m2/com/google/devtools/ksp/com.google.devtools.ksp.gradle.plugin/maven-metadata.xml | grep -o '<version>[^<]*' | tail -3
+          ls $ANDROID_HOME/platforms $ANDROID_HOME/build-tools
+          curl -s https://services.gradle.org/versions/current | grep '"version"'
