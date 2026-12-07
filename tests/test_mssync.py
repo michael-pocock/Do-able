@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import re
 from datetime import date, timedelta
@@ -35,6 +36,7 @@ class FakeGraph:
         self.removed: dict[str, list[tuple[int, str]]] = {}
         self.writes: list[tuple[str, str]] = []
         self.reject_titles: set[str] = set()  # PATCHes to tasks with these titles fail with 400
+        self.gate: asyncio.Event | None = None  # when set, reads wait for it (a round in progress)
         self.shift_repeat_due = False  # like Graph, move a new repeating task's local-time due a day on
 
     def add_list(self, name: str, wellknown: str = "none", owner: bool = True) -> str:
@@ -72,6 +74,8 @@ class FakeGraph:
         self.removed[lid].append((next(self.clock), tid))
 
     async def get_all(self, url: str) -> tuple[list[dict[str, Any]], str | None]:
+        if self.gate is not None:
+            await self.gate.wait()
         if url == "/me/todo/lists":
             return [dict(v) for v in self.lists.values()], None
         m = re.match(r"(?:delta:(\w+):(\d+))|/me/todo/lists/(\w+)/tasks/delta", url)
@@ -963,10 +967,12 @@ async def test_one_list_switch_at_a_time(hass, graph, make_client):  # noqa: F81
     # Switching off and on: the second switch waits for the round that brings the list back in.
     result = await anna.ok("doable/ms/list_sync", remote_id=costco, enabled=False)
     assert result["removed"] is True
+    graph.gate = asyncio.Event()  # hold the round that brings the list back in
     await anna.ok("doable/ms/list_sync", remote_id=costco, enabled=True)
     assert (await anna.ok("doable/ms/status")).get("syncing") is True
     msg = await anna.call("doable/ms/list_sync", remote_id=costco, enabled=False)
     assert msg["error"]["code"] == "busy"
+    graph.gate.set()
     await hass.async_block_till_done(wait_background_tasks=True)
     assert "syncing" not in await anna.ok("doable/ms/status")
     costco_id = (await lists_by_name(hass, user))["Costco"]
