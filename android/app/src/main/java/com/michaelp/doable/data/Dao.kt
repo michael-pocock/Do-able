@@ -46,7 +46,7 @@ data class ListRow(
     val kind: String = "tasks",
 )
 
-data class Suggestion(val title: String, val quantity: String?, val last: String?)
+data class Suggestion(val title: String, val quantity: String?, @ColumnInfo(name = "last_added") val lastAdded: String?)
 
 data class SmartCounts(
     @ColumnInfo(name = "my_day") val myDay: Int,
@@ -115,9 +115,9 @@ interface DoableDao {
     fun search(pattern: String, today: String): Flow<List<TaskRow>>
 
     @Query(
-        "SELECT t.title AS title, t.quantity AS quantity, MAX(t.created_at) AS last FROM tasks t " +
+        "SELECT t.title AS title, t.quantity AS quantity, MAX(t.created_at) AS last_added FROM tasks t " +
             "JOIN lists l ON l.id = t.list_id WHERE l.kind = 'shopping' AND t.title LIKE :pattern ESCAPE '\\' " +
-            "GROUP BY lower(t.title) ORDER BY last DESC LIMIT 4",
+            "GROUP BY lower(t.title) ORDER BY last_added DESC LIMIT 4",
     )
     suspend fun shoppingSuggestions(pattern: String): List<Suggestion>
 
