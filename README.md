@@ -6,9 +6,9 @@ Household to-do lists stored in Home Assistant, replacing Microsoft To Do (retir
 
 Phase 1, integration only: storage, sync, sharing, repeating tasks, My Day and `todo` entities. No Android app yet.
 
-## Install (HACS)
+## Install
 
-Add this repository to HACS as a custom integration repository, install Do-able, restart Home Assistant, then add the Do-able integration under Settings > Devices & services.
+In Home Assistant 2026.11 or newer, open the Marketplace (formerly HACS), choose **Add from link** and enter this repository's URL. Install Do-able, restart Home Assistant, then add the Do-able integration under Settings > Devices & services.
 
 ## Develop
 

@@ -4,8 +4,8 @@ Self-hosted replacement for Microsoft To Do (retiring 30 June 2027): a Home Assi
 
 ## Repo layout
 
-- `integration/custom_components/doable/` – HA custom integration (Python), HACS-installable (`hacs.json` at repo root; HACS installs the `doable.zip` release asset, because the integration is not in a root `custom_components/` folder)
-- `integration/tests/` – pytest with `pytest-homeassistant-custom-component`
+- `custom_components/doable/` – HA custom integration (Python), installable as a custom repository from the HA Marketplace (formerly HACS; `hacs.json` at repo root). It must stay in a root `custom_components/` folder or the repository check fails.
+- `tests/` – pytest with `pytest-homeassistant-custom-component`
 - `android/` – Android app (Kotlin, Jetpack Compose, Material 3, Room, OkHttp, WorkManager, Glance)
 - `docs/` – plan, designs, decisions
 

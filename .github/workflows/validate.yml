@@ -15,9 +15,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # hassfest looks for a root custom_components folder.
-      - name: Put the integration where hassfest looks
-        run: cp -r integration/custom_components custom_components
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
@@ -32,9 +29,6 @@ jobs:
 
   tests:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: integration
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

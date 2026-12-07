@@ -9,7 +9,7 @@
       "extensions": ["ms-python.python", "charliermarsh.ruff"],
       "settings": {
         "python.testing.pytestEnabled": true,
-        "python.testing.cwd": "${workspaceFolder}/integration"
+        "python.testing.cwd": "${workspaceFolder}"
       }
     }
   }

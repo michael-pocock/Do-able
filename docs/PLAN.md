@@ -217,8 +217,8 @@ Installed from a signed APK; no Play Store account needed. Keep the signing key 
 
 ## Repository and install
 
-- The integration lives in `integration/custom_components/doable/`. HACS only looks in a root `custom_components/` folder, so `hacs.json` sets `zip_release` and a release workflow attaches `doable.zip`; HACS installs that.
-- The hassfest workflow copies the integration to a root `custom_components/` folder inside the CI job before validating.
+- The integration lives in a root `custom_components/doable/` folder, as the HA Marketplace (formerly HACS) requires. Households install it with Marketplace > Add from link and the repository URL.
+- CI runs hassfest, the Marketplace repository check and the tests on every push.
 - A dev container runs a throwaway HA with the integration linked in, on port 8123 of the dev machine, never the live server.
 
 Screen designs (static HTML mockups, 390x844) are in `docs/designs/`: Home, My Day, a shared list with a conflict notice, Task detail, Share a list. Look: Figtree font, warm My Day tint (#FBF3E6), green shared-list tint (#EAF4EE), accent blue #1F5FBF, star orange #C2410C. They reference a `support.js` from the design tool, so read the markup rather than opening them in a browser.
