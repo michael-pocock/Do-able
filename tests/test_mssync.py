@@ -563,9 +563,17 @@ async def test_lists_from_before_icons_are_fixed(hass, graph):
     await store.async_read("ms_save_list_map", user, lists["Aldi"]["id"], aldi, "🛒Aldi", None)
     graph.lists[walmart]["displayName"] = "Walmart"
     await store.async_read("ms_save_list_map", user, lists["Walmart"]["id"], walmart, "Walmart", None)
+    # Renamed here, then the old sync pulled To Do's name with the emoji back in: the icon shows twice.
+    wegmans = graph.add_list("🧁 Wegmans")
+    wegmans_id = new_id()
+    await write(hass, user, op("create", "list", wegmans_id, {"name": "🧁 Wegmans", "icon": "🧁"}))
+    await store.async_read("ms_save_list_map", user, wegmans_id, wegmans, "🧁 Wegmans", None)
 
     await round_(hass, user)
     lists = await lists_full(hass, user)
     assert lists["Aldi"]["icon"] == "🛒" and lists["Walmart"]["icon"] == "🏪"
     assert graph.lists[aldi]["displayName"] == "🛒Aldi"
     assert graph.lists[walmart]["displayName"] == "🏪Walmart"
+    wegmans_list = next(lst for lst in (await lists_full(hass, user)).values() if lst["id"] == wegmans_id)
+    assert (wegmans_list["icon"], wegmans_list["name"]) == ("🧁", "Wegmans")
+    assert graph.lists[wegmans]["displayName"] == "🧁 Wegmans"  # unchanged: same name as To Do shows it
