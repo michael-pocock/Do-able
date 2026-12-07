@@ -1,6 +1,7 @@
 package com.michaelp.doable
 
 import com.michaelp.doable.util.Positions
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -13,6 +14,9 @@ class PositionsTest {
             if (last != null) assertTrue("$next > $last", next > last!!)
             last = next
         }
+        assertTrue("short: $last", last!!.length <= 12)
+        assertEquals("W", Positions.after("VkrvxyzV"))
+        assertEquals("z1", Positions.after("z"))
     }
 
     @Test

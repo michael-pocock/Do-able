@@ -35,7 +35,20 @@ object Positions {
         }
     }
 
-    fun after(last: String?): String = between(last?.takeIf { it.isNotEmpty() }, null)
+    /**
+     * A key after [last] that stays short however many tasks are appended (same as the
+     * integration's position_after): the first digit that can grow is increased and the
+     * rest dropped, so keys only get longer after 61 appends per digit.
+     */
+    fun after(last: String?): String {
+        if (last.isNullOrEmpty()) return "V"
+        for (i in last.indices) {
+            val d = DIGITS.indexOf(last[i])
+            if (d < 0) break
+            if (d < BASE - 1) return last.substring(0, i) + DIGITS[d + 1]
+        }
+        return last + "1"
+    }
 
     fun before(first: String?): String =
         if (first.isNullOrEmpty()) between(null, null) else between(null, first)
