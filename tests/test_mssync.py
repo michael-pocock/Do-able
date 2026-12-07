@@ -822,11 +822,17 @@ async def test_choose_which_lists_sync(hass, graph, make_client):  # noqa: F811
     walmart_id = (await lists_by_name(hass, user))["Walmart"]
     assert list(await local_tasks(hass, user, walmart_id)) == ["Soap"]
 
-    # A list shared with others, and the Tasks list, are kept in Do-able when switched off.
+    # Remove deletes a shared list for everyone; Convert keeps it, with its sharing.
     family_id = (await lists_by_name(hass, user))["Family"]
     await anna.ok("doable/share", list_id=family_id, user_ids=[ben.user.id])
-    result = await anna.ok("doable/ms/list_sync", remote_id=family, enabled=False)
+    result = await anna.ok("doable/ms/list_sync", list_id=family_id, enabled=False)
     assert result["removed"] is False and "Family" in await lists_by_name(hass, user)
+    await anna.ok("doable/ms/list_sync", list_id=family_id, enabled=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    result = await anna.ok("doable/ms/list_sync", remote_id=family, enabled=False)
+    assert result["removed"] is True and "Family" not in await lists_by_name(hass, user)
+    assert "Family" in {lst["displayName"] for lst in graph.lists.values()}
+    # The Tasks list can't be removed: switched off it only stops syncing.
     tasks_remote = lists["Tasks"]["remote_id"]
     result = await anna.ok("doable/ms/list_sync", remote_id=tasks_remote, enabled=False)
     assert result["removed"] is False and "Tasks" in await lists_by_name(hass, user)

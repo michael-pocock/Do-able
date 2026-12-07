@@ -231,7 +231,7 @@ class MsSync:
         """Switch one list's sync on or off. None when the list is not the person's to choose.
 
         Off by Do-able list (its menu) converts it: both sides keep the list. Off by To Do list
-        (the switches) removes the Do-able copy, unless others share it or it is the Tasks list;
+        (the switches' Remove) deletes the Do-able list, for everyone it is shared with, unless it is the Tasks list;
         To Do is never touched.
         """
         local = {lst["id"]: lst for lst in await self.store.async_read("ms_owned_lists", user_id) if not lst["deleted"]}
@@ -269,8 +269,7 @@ class MsSync:
                 await self.store.async_read("ms_drop_list_map", user_id, pair["list_id"])
             if remove and pair is not None:
                 lst = local[pair["list_id"]]
-                members = await self.store.async_read("members", [lst["id"]])
-                if lst["inbox_of"] is None and len(members) <= 1:
+                if lst["inbox_of"] is None:  # removed for everyone it is shared with too
                     result = await self.store.async_write(
                         "mutate", user_id, str(uuid.uuid4()),
                         [{"op": "delete", "entity": "list", "id": lst["id"], "values": {}, "base": {}}],
