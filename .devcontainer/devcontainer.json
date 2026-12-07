@@ -1,0 +1,16 @@
+{
+  "name": "Do-able integration",
+  "image": "mcr.microsoft.com/devcontainers/python:3.14",
+  "postCreateCommand": "scripts/setup",
+  "forwardPorts": [8123],
+  "portsAttributes": { "8123": { "label": "Test Home Assistant", "onAutoForward": "notify" } },
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python", "charliermarsh.ruff"],
+      "settings": {
+        "python.testing.pytestEnabled": true,
+        "python.testing.cwd": "${workspaceFolder}/integration"
+      }
+    }
+  }
+}

@@ -1,0 +1,210 @@
+"""Websocket commands, run inside a test Home Assistant."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from homeassistant.core import HomeAssistant
+
+from custom_components.doable.const import DOMAIN
+
+from .conftest import new_id
+
+CLIENT = "https://example.invalid/"
+
+
+@pytest.fixture
+async def setup(hass: HomeAssistant):
+    entry = MockConfigEntry(domain=DOMAIN, title="Do-able")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+class Client:
+    """A websocket client for one HA user."""
+
+    def __init__(self, ws, user) -> None:
+        self.ws = ws
+        self.user = user
+
+    async def call(self, type_: str, **data: Any) -> dict[str, Any]:
+        await self.ws.send_json_auto_id({"type": type_, **data})
+        return await self.ws.receive_json()
+
+    async def ok(self, type_: str, **data: Any) -> Any:
+        msg = await self.call(type_, **data)
+        assert msg["success"], msg
+        return msg["result"]
+
+    async def mutate(self, *ops: dict[str, Any]) -> list[dict[str, Any]]:
+        result = await self.ok("doable/mutate", client_id=new_id(), ops=list(ops))
+        return result["results"]
+
+
+@pytest.fixture
+async def make_client(hass, hass_ws_client):
+    async def make(name: str) -> Client:
+        user = await hass.auth.async_create_user(name)
+        refresh = await hass.auth.async_create_refresh_token(user, CLIENT)
+        token = hass.auth.async_create_access_token(refresh)
+        return Client(await hass_ws_client(hass, access_token=token), user)
+
+    return make
+
+
+async def make_list(client: Client, name="Groceries") -> str:
+    list_id = new_id()
+    (res,) = await client.mutate({"op": "create", "entity": "list", "id": list_id, "values": {"name": name}})
+    assert res["status"] == "applied"
+    return list_id
+
+
+async def make_task(client: Client, list_id: str, title="Milk") -> str:
+    task_id = new_id()
+    (res,) = await client.mutate(
+        {"op": "create", "entity": "task", "id": task_id, "values": {"list_id": list_id, "title": title}}
+    )
+    assert res["status"] == "applied", res
+    return task_id
+
+
+async def test_bootstrap(hass, setup, make_client):
+    anna = await make_client("Anna")
+    boot = await anna.ok("doable/bootstrap")
+    assert [lst["name"] for lst in boot["lists"]] == ["Tasks"]
+    assert boot["rev"] >= 1
+
+
+async def test_changes_and_mutate(hass, setup, make_client):
+    anna = await make_client("Anna")
+    rev = (await anna.ok("doable/bootstrap"))["rev"]
+    list_id = await make_list(anna)
+    task_id = await make_task(anna, list_id)
+    changes = await anna.ok("doable/changes", since_rev=rev)
+    assert {t["id"] for t in changes["tasks"]} == {task_id}
+    assert list_id in {lst["id"] for lst in changes["lists"]}
+
+
+async def test_mutate_conflict_reply(hass, setup, make_client):
+    anna = await make_client("Anna")
+    list_id = await make_list(anna)
+    task_id = await make_task(anna, list_id)
+    await anna.mutate({"op": "update", "entity": "task", "id": task_id, "values": {"title": "A"}, "base": {"title": "Milk"}})
+    (res,) = await anna.mutate(
+        {"op": "update", "entity": "task", "id": task_id, "values": {"title": "B"}, "base": {"title": "Milk"}}
+    )
+    assert res["status"] == "conflict"
+    assert res["current"]["title"] == "A"
+
+
+async def test_mutate_rejects_bad_shape(hass, setup, make_client):
+    anna = await make_client("Anna")
+    msg = await anna.call("doable/mutate", client_id=new_id(), ops=[{"op": "drop", "entity": "task", "id": new_id()}])
+    assert not msg["success"]
+    assert msg["error"]["code"] == "invalid_format"
+
+
+async def test_users_lists_people_only(hass, setup, make_client):
+    anna = await make_client("Anna")
+    await make_client("Ben")
+    await hass.auth.async_create_system_user("Robot")
+    users = (await anna.ok("doable/users"))["users"]
+    names = [u["name"] for u in users]
+    assert "Anna" in names and "Ben" in names
+    assert "Robot" not in names
+
+
+async def test_share_and_cross_user(hass, setup, make_client):
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    eve = await make_client("Eve")
+    for c in (anna, ben, eve):
+        await c.ok("doable/bootstrap")
+    list_id = await make_list(anna)
+    task_id = await make_task(anna, list_id)
+    ben_rev = (await ben.ok("doable/bootstrap"))["rev"]
+
+    # Eve, not a member, can do nothing with the list.
+    msg = await eve.call("doable/share", list_id=list_id, user_ids=[eve.user.id])
+    assert msg["error"]["code"] == "not_found"
+    (res,) = await eve.mutate({"op": "update", "entity": "task", "id": task_id, "values": {"title": "x"}})
+    assert res["error"] == "not_found"
+    eve_boot = await eve.ok("doable/bootstrap")
+    assert list_id not in {lst["id"] for lst in eve_boot["lists"]}
+    assert eve_boot["tasks"] == []
+    eve_changes = await eve.ok("doable/changes", since_rev=0)
+    assert task_id not in {t["id"] for t in eve_changes["tasks"]}
+
+    # Unknown user ids are refused.
+    msg = await anna.call("doable/share", list_id=list_id, user_ids=["not-a-user"])
+    assert msg["error"]["code"] == "unknown_user"
+
+    result = await anna.ok("doable/share", list_id=list_id, user_ids=[ben.user.id])
+    assert {m["user_id"] for m in result["members"]} == {anna.user.id, ben.user.id}
+    changes = await ben.ok("doable/changes", since_rev=ben_rev)
+    assert [t["id"] for t in changes["tasks"]] == [task_id]
+
+    # Ben, a member, cannot change membership.
+    msg = await ben.call("doable/share", list_id=list_id, user_ids=[eve.user.id])
+    assert msg["error"]["code"] == "not_owner"
+
+
+async def test_settings(hass, setup, make_client):
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    result = await anna.ok("doable/settings", values={"add_on_top": True})
+    assert result["settings"] == {"add_on_top": True}
+    assert (await anna.ok("doable/settings"))["settings"] == {"add_on_top": True}
+    assert (await ben.ok("doable/settings"))["settings"] == {}
+    msg = await anna.call("doable/settings", values={"Bad Key": 1})
+    assert msg["error"]["code"] == "invalid_key"
+
+
+async def test_subscribe_filters_by_membership(hass, setup, make_client):
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    eve = await make_client("Eve")
+    for c in (anna, ben, eve):
+        await c.ok("doable/bootstrap")
+    list_id = await make_list(anna)
+
+    ben_sub = await ben.ok("doable/subscribe")
+    eve_sub = await eve.ok("doable/subscribe")
+    assert "rev" in ben_sub and "rev" in eve_sub
+
+    await anna.ok("doable/share", list_id=list_id, user_ids=[ben.user.id])
+    event = await ben.ws.receive_json()
+    assert event["type"] == "event"
+    assert list_id in {lst["id"] for lst in event["event"]["lists"]}
+
+    task_id = await make_task(anna, list_id, "Bread")
+    event = await ben.ws.receive_json()
+    assert [t["id"] for t in event["event"]["tasks"]] == [task_id]
+
+    # Remove Ben: he gets one revoked event.
+    await anna.ok("doable/share", list_id=list_id, user_ids=[])
+    event = await ben.ws.receive_json()
+    assert event["event"]["revoked"] == [list_id]
+
+    # Eve got nothing at all: her next message is the reply to her own call.
+    reply = await eve.call("doable/settings")
+    assert reply["type"] == "result"
+
+
+async def test_subscribe_catch_up(hass, setup, make_client):
+    anna = await make_client("Anna")
+    rev = (await anna.ok("doable/bootstrap"))["rev"]
+    list_id = await make_list(anna)
+    await anna.ok("doable/subscribe", since_rev=rev)
+    event = await anna.ws.receive_json()
+    assert list_id in {lst["id"] for lst in event["event"]["lists"]}
+
+
+async def test_unload(hass, setup):
+    assert await hass.config_entries.async_unload(setup.entry_id)
+    assert DOMAIN not in hass.data

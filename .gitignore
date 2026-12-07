@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.dev-config/
+*.db
+*.db-wal
+*.db-shm
+.venv/
+# Android
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+*.jks
+*.keystore

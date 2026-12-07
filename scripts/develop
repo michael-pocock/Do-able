@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Run a throwaway Home Assistant on http://localhost:8123 with Do-able linked in.
+# Its config lives in .dev-config/ (git-ignored), separate from your real HA.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .dev-config/custom_components
+ln -sfn "$PWD/integration/custom_components/doable" .dev-config/custom_components/doable
+if [ ! -f .dev-config/configuration.yaml ]; then
+  printf 'default_config:\nlogger:\n  default: info\n  logs:\n    custom_components.doable: debug\n' > .dev-config/configuration.yaml
+fi
+exec hass --config .dev-config --debug

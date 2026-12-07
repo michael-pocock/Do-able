@@ -1,0 +1,194 @@
+"""Websocket commands: doable/bootstrap, changes, subscribe, mutate, share, users, settings."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import voluptuous as vol
+
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant, callback
+
+from .const import DOMAIN, MAX_OPS_PER_MUTATION
+from .db import Database, OpError
+from .store import DoableStore
+
+OP_SCHEMA = vol.Schema(
+    {
+        vol.Required("op"): vol.In(["create", "update", "delete", "restore"]),
+        vol.Required("entity"): vol.In(["list", "task", "step", "reminder", "my_day", "list_pref"]),
+        vol.Required("id"): str,
+        vol.Optional("values", default=dict): dict,
+        vol.Optional("base", default=dict): dict,
+    }
+)
+
+
+@callback
+def async_register(hass: HomeAssistant) -> None:
+    for handler in (
+        ws_bootstrap,
+        ws_changes,
+        ws_subscribe,
+        ws_mutate,
+        ws_share,
+        ws_users,
+        ws_settings,
+    ):
+        websocket_api.async_register_command(hass, handler)
+
+
+def _store(hass: HomeAssistant) -> DoableStore:
+    return hass.data[DOMAIN]
+
+
+def _user_id(connection: websocket_api.ActiveConnection) -> str:
+    user = connection.user
+    if user is None or not user.is_active or user.system_generated:
+        raise websocket_api.Unauthorized
+    return user.id
+
+
+def _error(connection, msg_id: int, err: OpError) -> None:
+    connection.send_error(msg_id, err.code, str(err))
+
+
+@websocket_api.websocket_command({vol.Required("type"): "doable/bootstrap"})
+@websocket_api.async_response
+async def ws_bootstrap(hass, connection, msg) -> None:
+    """Everything the user may see, and the current revision."""
+    user_id = _user_id(connection)
+    result = await _store(hass).async_write("bootstrap", user_id)
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "doable/changes", vol.Required("since_rev"): vol.All(int, vol.Range(min=0))}
+)
+@websocket_api.async_response
+async def ws_changes(hass, connection, msg) -> None:
+    """Changes after since_rev that the user may see."""
+    user_id = _user_id(connection)
+    result = await _store(hass).async_read("changes_for", user_id, msg["since_rev"])
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "doable/subscribe", vol.Optional("since_rev"): vol.All(int, vol.Range(min=0))}
+)
+@websocket_api.async_response
+async def ws_subscribe(hass, connection, msg) -> None:
+    """Live stream of changes. Each event has the same shape as doable/changes."""
+    user_id = _user_id(connection)
+    store = _store(hass)
+    msg_id = msg["id"]
+    state: dict[str, Any] = {"rev": msg.get("since_rev")}
+    if state["rev"] is None:
+        state["rev"] = await store.async_read("current_rev")
+    lock = asyncio.Lock()
+    pending = {"again": False}
+
+    async def push() -> None:
+        if lock.locked():
+            pending["again"] = True
+            return
+        async with lock:
+            while True:
+                pending["again"] = False
+                result = await store.async_read("changes_for", user_id, state["rev"])
+                if not Database.is_empty(result):
+                    connection.send_message(websocket_api.event_message(msg_id, result))
+                state["rev"] = result["rev"]
+                if not pending["again"]:
+                    break
+
+    @callback
+    def notify() -> None:
+        hass.async_create_background_task(push(), "doable subscription")
+
+    connection.subscriptions[msg_id] = store.async_add_subscriber(notify)
+    connection.send_result(msg_id, {"rev": state["rev"]})
+    if "since_rev" in msg:
+        notify()
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "doable/mutate",
+        vol.Required("client_id"): vol.All(str, vol.Length(min=8, max=64)),
+        vol.Required("ops"): vol.All([OP_SCHEMA], vol.Length(min=1, max=MAX_OPS_PER_MUTATION)),
+    }
+)
+@websocket_api.async_response
+async def ws_mutate(hass, connection, msg) -> None:
+    """Apply a batch of changes. Each op is applied, in conflict, or refused."""
+    user_id = _user_id(connection)
+    result = await _store(hass).async_write("mutate", user_id, msg["client_id"], msg["ops"])
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "doable/share",
+        vol.Required("list_id"): str,
+        vol.Required("user_ids"): [str],
+        vol.Optional("expose_entity"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_share(hass, connection, msg) -> None:
+    """Set the members of a list (owner only)."""
+    user_id = _user_id(connection)
+    allowed = {u["id"] for u in await _people(hass)}
+    unknown = set(msg["user_ids"]) - allowed
+    if unknown:
+        connection.send_error(msg["id"], "unknown_user", "Not a household member")
+        return
+    try:
+        result = await _store(hass).async_write(
+            "share", user_id, msg["list_id"], msg["user_ids"], msg.get("expose_entity")
+        )
+    except OpError as err:
+        _error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], result)
+
+
+async def _people(hass: HomeAssistant) -> list[dict[str, str]]:
+    users = await hass.auth.async_get_users()
+    return sorted(
+        (
+            {"id": u.id, "name": u.name or ""}
+            for u in users
+            if u.is_active and not u.system_generated
+        ),
+        key=lambda u: u["name"].lower(),
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): "doable/users"})
+@websocket_api.async_response
+async def ws_users(hass, connection, msg) -> None:
+    """HA users who can be added to lists."""
+    _user_id(connection)
+    connection.send_result(msg["id"], {"users": await _people(hass)})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): "doable/settings", vol.Optional("values"): dict}
+)
+@websocket_api.async_response
+async def ws_settings(hass, connection, msg) -> None:
+    """Read the user's settings, or change some of them."""
+    user_id = _user_id(connection)
+    store = _store(hass)
+    try:
+        if msg.get("values"):
+            result = await store.async_write("set_settings", user_id, msg["values"])
+        else:
+            result = await store.async_read("settings", user_id)
+    except OpError as err:
+        _error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], {"settings": result})
