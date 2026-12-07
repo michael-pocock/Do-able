@@ -187,61 +187,74 @@ class MsSync:
         return True
 
     async def async_lists(self, user_id: str) -> list[dict[str, Any]]:
-        """The person's lists on both sides and whether each syncs, for the list switches."""
-        choices = await self.store.async_read("ms_choices", user_id)
+        """The person's To Do lists and whether each is synced into Do-able, for the list switches.
+
+        Lists only in Do-able are not listed: they are linked from the list's own menu.
+        """
         local = {
             lst["id"]: lst
             for lst in await self.store.async_read("ms_owned_lists", user_id)
             if not lst["deleted"]
         }
-        remote = {r["remote_id"]: r for r in await self.store.async_read("ms_remote_lists", user_id)}
-        pairs = await self.store.async_read("ms_list_maps", user_id)
+        remote = await self.store.async_read("ms_remote_lists", user_id)
+        paired = {p["remote_id"]: p["list_id"] for p in await self.store.async_read("ms_list_maps", user_id)}
         out: list[dict[str, Any]] = []
-        for p in pairs:
-            lst = local.get(p["list_id"])
-            if lst is None:
-                continue
-            out.append(_list_entry(lst, p["remote_id"], True))
-        paired_local = {p["list_id"] for p in pairs}
-        paired_remote = {p["remote_id"] for p in pairs}
-        for lst in local.values():
-            if lst["id"] not in paired_local:
-                out.append(_list_entry(lst, None, bool(choices.get(("local", lst["id"])))))
-        for r in remote.values():
-            if r["remote_id"] not in paired_remote:
+        for r in remote:
+            list_id = paired.get(r["remote_id"])
+            lst = local.get(list_id) if list_id else None
+            if lst is not None:
+                name, icon = lst["name"], lst["icon"]
+            else:
                 icon, name = msgraph.split_list_name(r["name"])
-                out.append({
-                    "list_id": None, "remote_id": r["remote_id"], "name": name, "icon": icon,
-                    "inbox": r["wellknown"] == "defaultList",
-                    "synced": choices.get(("remote", r["remote_id"])) is not False,
-                })
+            out.append({
+                "list_id": list_id if lst is not None else None,
+                "remote_id": r["remote_id"],
+                "name": name,
+                "icon": icon,
+                "inbox": r["wellknown"] == "defaultList",
+                "synced": lst is not None,
+            })
         out.sort(key=lambda e: (not e["inbox"], e["name"].casefold()))
         return out
 
+    async def async_list_status(self, user_id: str, list_id: str) -> dict[str, Any] | None:
+        """Whether one Do-able list syncs, for its menu. None when it is not the person's."""
+        local = {lst["id"]: lst for lst in await self.store.async_read("ms_owned_lists", user_id) if not lst["deleted"]}
+        if list_id not in local:
+            return None
+        pair = next((p for p in await self.store.async_read("ms_list_maps", user_id) if p["list_id"] == list_id), None)
+        return {"list_id": list_id, "remote_id": pair["remote_id"] if pair else None, "synced": pair is not None}
+
     async def async_set_list_sync(
         self, user_id: str, list_id: str | None, remote_id: str | None, enabled: bool
-    ) -> bool:
-        """Switch one list's sync on or off. False when the list is not the person's to choose.
+    ) -> dict[str, Any] | None:
+        """Switch one list's sync on or off. None when the list is not the person's to choose.
 
-        Switching off only unpairs: both sides keep the list and its tasks.
+        Off by Do-able list (its menu) converts it: both sides keep the list. Off by To Do list
+        (the switches) removes the Do-able copy, unless others share it or it is the Tasks list;
+        To Do is never touched.
         """
         local = {lst["id"]: lst for lst in await self.store.async_read("ms_owned_lists", user_id) if not lst["deleted"]}
         remote = {r["remote_id"]: r for r in await self.store.async_read("ms_remote_lists", user_id)}
         if (list_id is not None and list_id not in local) or (remote_id is not None and remote_id not in remote):
-            return False
+            return None
+        remove = remote_id is not None and list_id is None and not enabled
         pairs = await self.store.async_read("ms_list_maps", user_id)
         pair = next((p for p in pairs if p["list_id"] == list_id or p["remote_id"] == remote_id), None)
         if pair is not None:
             list_id, remote_id = pair["list_id"], pair["remote_id"]
         # A list of the same name on the other side follows the switch, so that switching one
-        # side on doesn't leave its twin off (or bring in a copy).
+        # side on pairs it with its twin instead of bringing in a copy.
         if pair is None and list_id is not None and remote_id is None:
             name = msgraph.norm_list_name(msgraph.list_display_name(local[list_id]["icon"], local[list_id]["name"]))
-            remote_id = next((rid for rid, r in remote.items() if msgraph.norm_list_name(r["name"]).casefold() == name.casefold()), None)
-        if pair is None and remote_id is not None and list_id is None:
+            remote_id = next(
+                (rid for rid, r in remote.items() if msgraph.norm_list_name(r["name"]).casefold() == name.casefold()), None
+            )
+        if pair is None and remote_id is not None and list_id is None and enabled:
             plain = msgraph.split_list_name(remote[remote_id]["name"])[1].casefold()
             list_id = next((lid for lid, lst in local.items() if lst["name"].casefold() == plain), None)
 
+        removed = False
         running = self._rounds.get(user_id)
         if running is not None:
             running.cancel()  # the change must not race a round that read the old pairing
@@ -254,9 +267,18 @@ class MsSync:
             await self.store.async_read("ms_set_choices", user_id, choices)
             if not enabled and pair is not None:
                 await self.store.async_read("ms_drop_list_map", user_id, pair["list_id"])
+            if remove and pair is not None:
+                lst = local[pair["list_id"]]
+                members = await self.store.async_read("members", [lst["id"]])
+                if lst["inbox_of"] is None and len(members) <= 1:
+                    result = await self.store.async_write(
+                        "mutate", user_id, str(uuid.uuid4()),
+                        [{"op": "delete", "entity": "list", "id": lst["id"], "values": {}, "base": {}}],
+                    )
+                    removed = result["results"][0].get("status") == "applied"
         if enabled:
             self.hass.async_create_background_task(self.async_sync_user(user_id), "doable microsoft sync")
-        return True
+        return {"enabled": enabled, "removed": removed}
 
     async def async_unlink(self, user_id: str) -> None:
         pending = self._pending.pop(user_id, None)
@@ -614,13 +636,6 @@ class MsSync:
             len(items), len(rnd.ops), len(rnd.failed), deleted, len(rnd.remote_deletes) - deleted,
         )
         return problem
-
-
-def _list_entry(lst: dict[str, Any], remote_id: str | None, synced: bool) -> dict[str, Any]:
-    return {
-        "list_id": lst["id"], "remote_id": remote_id, "name": lst["name"], "icon": lst["icon"],
-        "inbox": lst["inbox_of"] is not None, "synced": synced,
-    }
 
 
 def _sync_copy(t: dict[str, Any], paired: list[dict[str, Any]], user_id: str) -> bool:

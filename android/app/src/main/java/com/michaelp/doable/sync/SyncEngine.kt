@@ -183,16 +183,26 @@ class SyncEngine(
         db.withTransaction { removeList(listId) }
     }
 
-    /** My lists on both sides and whether each syncs with To Do. Needs a connection. */
+    /** My To Do lists and whether each is synced into Do-able. Needs a connection. */
     suspend fun msLists(): List<MsList> = MsList.parse(microsoft("lists"))
 
-    /** Switches syncing of one list on or off (a Do-able list, or a list only in To Do). */
-    suspend fun setMsListSync(list: MsList, enabled: Boolean) {
+    /** Whether one of my Do-able lists syncs with To Do. Needs a connection. */
+    suspend fun msListStatus(listId: String): MsList =
+        MsList.one(microsoft("list_status", mapOf("list_id" to JsonPrimitive(listId))))
+
+    /**
+     * Switches syncing of one list on or off. By [remoteId] (the settings switches), off removes the
+     * Do-able copy and leaves To Do alone; by [listId] (the list's menu), off keeps the list in both apps.
+     * Returns true when the Do-able list was removed.
+     */
+    suspend fun setMsListSync(listId: String?, remoteId: String?, enabled: Boolean): Boolean {
         val args = buildMap<String, JsonElement> {
-            if (list.listId != null) put("list_id", JsonPrimitive(list.listId)) else put("remote_id", JsonPrimitive(list.remoteId))
+            if (listId != null) put("list_id", JsonPrimitive(listId)) else put("remote_id", JsonPrimitive(remoteId))
             put("enabled", JsonPrimitive(enabled))
         }
-        microsoft("list_sync", args)
+        val removed = microsoft("list_sync", args)["removed"]?.jsonPrimitive?.booleanOrNull == true
+        if (removed && listId == null) syncOnce()
+        return removed
     }
 
     /** A list's recycle bin, newest first. Needs a connection. */

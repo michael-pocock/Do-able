@@ -42,6 +42,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_ms_pause,
         ws_ms_lists,
         ws_ms_list_sync,
+        ws_ms_list_status,
         ws_ms_sync,
         ws_users,
         ws_settings,
@@ -301,6 +302,21 @@ async def ws_ms_lists(hass, connection, msg) -> None:
     connection.send_result(msg["id"], {"lists": await sync.async_lists(user_id)})
 
 
+@websocket_api.websocket_command({vol.Required("type"): "doable/ms/list_status", vol.Required("list_id"): str})
+@websocket_api.async_response
+async def ws_ms_list_status(hass, connection, msg) -> None:
+    """Whether one of the caller's own lists syncs with To Do (for the list's menu)."""
+    user_id = _user_id(connection)
+    sync = _ms(hass)
+    status = None
+    if sync is not None and await sync.store.async_read("ms_account", user_id) is not None:
+        status = await sync.async_list_status(user_id, msg["list_id"])
+    if status is None:
+        connection.send_error(msg["id"], "not_found", "No such list of yours, or To Do is not linked")
+        return
+    connection.send_result(msg["id"], status)
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "doable/ms/list_sync",
@@ -315,12 +331,13 @@ async def ws_ms_list_sync(hass, connection, msg) -> None:
     user_id = _user_id(connection)
     sync = _ms(hass)
     list_id, remote_id = msg.get("list_id"), msg.get("remote_id")
-    if sync is None or (list_id is None and remote_id is None) or not await sync.async_set_list_sync(
-        user_id, list_id, remote_id, msg["enabled"]
-    ):
+    result = None
+    if sync is not None and (list_id is not None or remote_id is not None):
+        result = await sync.async_set_list_sync(user_id, list_id, remote_id, msg["enabled"])
+    if result is None:
         connection.send_error(msg["id"], "not_found", "No such list of yours")
         return
-    connection.send_result(msg["id"], {"enabled": msg["enabled"]})
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({vol.Required("type"): "doable/ms/sync"})
