@@ -19,8 +19,22 @@ android {
         versionName = "0.1.0"
     }
 
+    // The release key comes from GitHub secrets (see .github/workflows/android.yml); it is never committed.
+    val keystorePath = System.getenv("DOABLE_KEYSTORE_PATH")
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("DOABLE_KEYSTORE_PASSWORD")
+                keyAlias = "doable"
+                keyPassword = System.getenv("DOABLE_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (keystorePath != null) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
