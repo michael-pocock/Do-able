@@ -1,0 +1,110 @@
+package com.michaelp.doable
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.michaelp.doable.auth.AuthRepository
+import com.michaelp.doable.data.AppDatabase
+import com.michaelp.doable.data.MetaEntity
+import com.michaelp.doable.data.Repository
+import com.michaelp.doable.net.HaSocket
+import com.michaelp.doable.sync.SyncEngine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class SyncApplyTest {
+    private lateinit var db: AppDatabase
+    private lateinit var sync: SyncEngine
+    private lateinit var repo: Repository
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
+        val http = OkHttpClient()
+        val auth = AuthRepository(context, http)
+        sync = SyncEngine(db, auth, HaSocket(http, auth))
+        repo = Repository(db) {}
+    }
+
+    @After
+    fun tearDown() = db.close()
+
+    private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
+
+    private val snapshot = """
+        {"lists":[{"id":"L1","name":"Groceries","owner_id":"anna","created_at":"2026-12-07T09:00:00+00:00","rev":1,"deleted":false,"expose_entity":true}],
+         "members":[{"list_id":"L1","user_id":"anna","role":"owner","rev":1,"removed":false},
+                    {"list_id":"L1","user_id":"ben","role":"member","rev":2,"removed":false}],
+         "tasks":[{"id":"T1","list_id":"L1","title":"Milk","notes":"","important":false,"position":"a0",
+                   "created_at":"2026-12-07T09:00:00+00:00","rev":3,"deleted":false}],
+         "steps":[{"id":"S1","task_id":"T1","title":"Oat","done":false,"position":"a0","rev":4,"deleted":false}],
+         "reminders":[{"user_id":"ben","task_id":"T1","remind_at":"2026-12-07T18:00:00+01:00","rev":5,"deleted":false},
+                      {"user_id":"anna","task_id":"T1","remind_at":"2026-12-07T08:00:00+01:00","rev":6,"deleted":false}],
+         "my_day":[],"list_prefs":[],"gone":{"tasks":[]},"revoked":[],"rev":6}
+    """
+
+    @Test
+    fun storesRowsAndKeepsOnlyOwnReminders() = runTest {
+        db.dao().setMeta(MetaEntity(Repository.META_USER_ID, "ben"))
+        sync.applyChanges(json(snapshot))
+        assertEquals("Milk", db.dao().task("T1")?.title)
+        assertEquals("2026-12-07T18:00:00+01:00", db.dao().reminder("T1")?.remindAt)
+        assertEquals("6", db.dao().meta(Repository.META_REV))
+    }
+
+    @Test
+    fun revokedListIsRemoved() = runTest {
+        db.dao().setMeta(MetaEntity(Repository.META_USER_ID, "ben"))
+        sync.applyChanges(json(snapshot))
+        sync.applyChanges(json("""{"lists":[],"members":[],"tasks":[],"steps":[],"reminders":[],"my_day":[],"list_prefs":[],"gone":{"tasks":[]},"revoked":["L1"],"rev":9}"""))
+        assertNull(db.dao().list("L1"))
+        assertNull(db.dao().task("T1"))
+        assertNull(db.dao().step("S1"))
+        assertNull(db.dao().reminder("T1"))
+    }
+
+    @Test
+    fun goneTaskIsRemoved() = runTest {
+        db.dao().setMeta(MetaEntity(Repository.META_USER_ID, "ben"))
+        sync.applyChanges(json(snapshot))
+        sync.applyChanges(json("""{"lists":[],"members":[],"tasks":[],"steps":[],"reminders":[],"my_day":[],"list_prefs":[],"gone":{"tasks":["T1"]},"revoked":[],"rev":9}"""))
+        assertNull(db.dao().task("T1"))
+        assertEquals("Groceries", db.dao().list("L1")?.name)
+    }
+
+    @Test
+    fun pendingEditSurvivesServerUpdate() = runTest {
+        db.dao().setMeta(MetaEntity(Repository.META_USER_ID, "ben"))
+        sync.applyChanges(json(snapshot))
+        repo.setTitle("T1", "Oat milk")
+        // Someone else stars the task; our rename is still in the outbox.
+        sync.applyChanges(json(snapshot.replace("\"important\":false", "\"important\":true").replace("\"rev\":6}", "\"rev\":7}")))
+        val task = db.dao().task("T1")!!
+        assertEquals("Oat milk", task.title)
+        assertEquals(true, task.important)
+        val queued = db.dao().outbox().single()
+        assertEquals("""{"title":"Milk"}""", queued.base)
+    }
+
+    @Test
+    fun resetIsNotAppliedAsRows() = runTest {
+        // A reset needs the server (bootstrap); applying one offline must not wipe data silently.
+        db.dao().setMeta(MetaEntity(Repository.META_USER_ID, "ben"))
+        sync.applyChanges(json(snapshot))
+        val before = repo.lists().first().size
+        runCatching { sync.applyChanges(json("""{"reset":true,"rev":20}""")) }
+        assertEquals(before, repo.lists().first().size)
+    }
+}
