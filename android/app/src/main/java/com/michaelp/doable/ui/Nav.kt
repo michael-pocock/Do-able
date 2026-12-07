@@ -7,6 +7,7 @@ import androidx.navigation.compose.rememberNavController
 import com.michaelp.doable.DoableApp
 import com.michaelp.doable.ui.detail.TaskDetailScreen
 import com.michaelp.doable.ui.home.HomeScreen
+import com.michaelp.doable.ui.share.ShareScreen
 import com.michaelp.doable.ui.tasks.ListKind
 import com.michaelp.doable.ui.tasks.TaskListScreen
 
@@ -29,7 +30,11 @@ fun DoableNav(app: DoableApp) {
                 listId = id,
                 back = { nav.popBackStack() },
                 openTask = { nav.navigate("task/$it") },
+                openShare = { nav.navigate("share/$it") },
             )
+        }
+        composable("share/{id}") { entry ->
+            ShareScreen(app = app, listId = entry.arguments?.getString("id") ?: "", back = { nav.popBackStack() })
         }
         composable("task/{id}") { entry ->
             TaskDetailScreen(

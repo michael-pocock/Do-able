@@ -201,6 +201,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         const val META_USER_ID = "user_id"
         const val META_USER_NAME = "user_name"
         const val META_REV = "rev"
+        const val META_USERS = "users"
 
         fun now(): String = OffsetDateTime.now(ZoneOffset.UTC).withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
 

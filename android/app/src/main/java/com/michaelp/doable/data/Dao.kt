@@ -122,6 +122,9 @@ interface DoableDao {
     @Query("SELECT * FROM lists WHERE id = :id")
     fun observeList(id: String): Flow<ListEntity?>
 
+    @Query("SELECT * FROM members WHERE list_id = :listId AND removed = 0 ORDER BY role DESC, user_id")
+    fun observeMembers(listId: String): Flow<List<MemberEntity>>
+
     @Query("SELECT * FROM list_prefs WHERE list_id = :listId AND deleted = 0")
     fun observeListPref(listId: String): Flow<ListPrefEntity?>
 
