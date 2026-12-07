@@ -280,9 +280,10 @@ class MsSync:
         def display(lst: dict[str, Any]) -> str:
             return msgraph.list_display_name(lst["icon"], lst["name"])
 
-        # Lists synced before icons were split out kept To Do's emoji in the name: move it to the icon.
+        # Lists synced before icons were split out kept To Do's emoji in the name, some with the
+        # same emoji as their icon too: the emoji moves to the icon. The app never puts one in a name.
         for lst in local.values():
-            if lst["deleted"] or lst["inbox_of"] is not None or lst["icon"]:
+            if lst["deleted"] or lst["inbox_of"] is not None:
                 continue
             icon, name = msgraph.split_list_name(lst["name"])
             if icon:
