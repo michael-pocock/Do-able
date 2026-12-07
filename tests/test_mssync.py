@@ -686,3 +686,50 @@ async def test_copies_made_by_the_old_sync_are_removed(hass, graph):
     assert sorted(t["title"] for t in tasks) == ["Milk", "Milk", "Vegetable soup"]
     assert copy_id not in {t["id"] for t in tasks}
     assert graph.titles(aldi) == ["Milk", "Milk", "Vegetable soup"]
+
+
+async def test_pause_and_resume(hass, graph, make_client):  # noqa: F811
+    import asyncio
+
+    anna = await make_client("Anna")
+    eve = await make_client("Eve")
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    graph.add_task(remote_inbox, "Milk")
+    await link(hass, anna.user.id)
+    await round_(hass, anna.user.id)
+
+    # Eve can't pause anyone: she has no link of her own, and the command acts on the caller only.
+    msg = await eve.call("doable/ms/pause", paused=True)
+    assert msg["error"]["code"] == "not_linked"
+    assert not (await anna.ok("doable/ms/status"))["paused"]
+
+    # Pausing stops a running round and keeps the link and pairings.
+    started = asyncio.Event()
+    real = graph.get_all
+
+    async def slow(url):
+        started.set()
+        await asyncio.sleep(3600)
+        return await real(url)
+
+    graph.get_all = slow
+    round_task = hass.async_create_task(hass.data[MS_SYNC].async_sync_user(anna.user.id))
+    await started.wait()
+    assert (await anna.ok("doable/ms/pause", paused=True)) == {"paused": True}
+    assert await asyncio.wait_for(round_task, 5) == {"status": "stopped"}
+    graph.get_all = real
+    status = await anna.ok("doable/ms/status")
+    assert status["linked"] and status["paused"]
+    assert len(await hass.data[DOMAIN].async_read("ms_list_maps", anna.user.id)) == 1
+
+    # Paused: no rounds, and Sync now says so.
+    graph.add_task(remote_inbox, "Bread")
+    await hass.data[MS_SYNC].async_sync_all()
+    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", anna.user.id)
+    assert "Bread" not in await local_tasks(hass, anna.user.id, inbox)
+    assert (await anna.ok("doable/ms/sync")) == {"status": "paused"}
+
+    # Resuming syncs at once.
+    assert (await anna.ok("doable/ms/pause", paused=False)) == {"paused": False}
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "Bread" in await local_tasks(hass, anna.user.id, inbox)

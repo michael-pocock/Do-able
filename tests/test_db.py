@@ -589,7 +589,7 @@ def test_migrates_schema_1_to_3(tmp_path):
     first.close()
     second = Database(path)
     assert second.get_list(list_id)["name"] == "Groceries"
-    assert second._meta("schema_version", "0") == "3"  # noqa: SLF001
+    assert second._meta("schema_version", "0") == "4"  # noqa: SLF001
     assert second.ms_linked_users() == []
     assert run(second, ANNA, op("group", "create", new_id(), {"name": "x"}))["status"] == "applied"
     second.close()

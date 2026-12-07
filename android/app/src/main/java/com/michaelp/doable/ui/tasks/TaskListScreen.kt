@@ -1,5 +1,11 @@
 package com.michaelp.doable.ui.tasks
 
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -172,6 +178,15 @@ fun TaskListScreen(
             app.launchIo { repo.moveTaskTo(order.mapNotNull { id -> byId[id]?.let { id to it.position } }, key as String) }
         }
     }
+    // Selection: hold a task (without dragging it) to start, then tap tasks to add or remove them.
+    var selected by rememberSaveable { mutableStateOf(setOf<String>()) }
+    val selectedTasks = tasks.filter { it.id in selected }
+    val selecting = selectedTasks.isNotEmpty()
+    var pickTarget by remember { mutableStateOf<String?>(null) }
+    fun toggle(id: String) { selected = if (id in selected) selected - id else selected + id }
+    drag.onHold = { key -> dragOrder = null; toggle(key as String) }
+    BackHandler(enabled = selecting) { selected = emptySet() }
+
     LaunchedEffect(dragOrder, drag.draggingKey) {
         if (dragOrder != null && drag.draggingKey == null) {
             kotlinx.coroutines.delay(1500)
@@ -194,7 +209,31 @@ fun TaskListScreen(
         containerColor = tint,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            if (selecting) {
+                SelectionBar(
+                    count = selectedTasks.size,
+                    onClose = { selected = emptySet() },
+                    onSelectAll = { selected = tasks.map { it.id }.toSet() },
+                    onImportant = {
+                        val ids = selectedTasks.map { it.id }
+                        selected = emptySet()
+                        app.launchIo { repo.setImportant(ids, true) }
+                    },
+                    onMove = { pickTarget = "move" },
+                    onCopy = { pickTarget = "copy" },
+                    onDelete = {
+                        val ids = selectedTasks.map { it.id }
+                        selected = emptySet()
+                        app.launchIo { repo.deleteTasks(ids) }
+                        scope.launch {
+                            val text = if (ids.size == 1) "Task deleted" else "${ids.size} tasks deleted"
+                            if (snackbar.showSnackbar(text, actionLabel = "Undo") == SnackbarResult.ActionPerformed) {
+                                app.launchIo { repo.restoreTasks(ids) }
+                            }
+                        }
+                    },
+                )
+            } else TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = tint,
                     navigationIconContentColor = onTint,
@@ -317,12 +356,17 @@ fun TaskListScreen(
             if (kind == ListKind.PLANNED) {
                 plannedGroups(open, LocalDate.parse(today)).forEach { (label, rows) ->
                     item(key = "h-$label") { SectionHeader(label) }
-                    items(rows, key = { it.id }) { TaskCard(app, it, showList, openTask) }
+                    items(rows, key = { it.id }) {
+                        TaskCard(app, it, showList, openTask, selected = it.id in selected, selecting = selecting, onSelect = ::toggle)
+                    }
                 }
             } else {
                 val canDrag = kind == ListKind.LIST && sort == null
                 items(open, key = { it.id }) { task ->
-                    TaskCard(app, task, showList, openTask, Modifier.dragToReorder(drag, task.id, enabled = canDrag))
+                    TaskCard(
+                        app, task, showList, openTask, Modifier.dragToReorder(drag, task.id, enabled = canDrag),
+                        selected = task.id in selected, selecting = selecting, onSelect = ::toggle, holdSelects = !canDrag,
+                    )
                 }
                 if (done.isNotEmpty() && (showCompleted || kind != ListKind.LIST)) {
                     item(key = "completed") {
@@ -334,7 +378,9 @@ fun TaskListScreen(
                             Text("Completed ${done.size}", fontWeight = FontWeight.SemiBold, color = onTint)
                         }
                     }
-                    if (completedOpen) items(done, key = { it.id }) { TaskCard(app, it, showList, openTask) }
+                    if (completedOpen) items(done, key = { it.id }) {
+                        TaskCard(app, it, showList, openTask, selected = it.id in selected, selecting = selecting, onSelect = ::toggle)
+                    }
                 }
             }
         }
@@ -402,6 +448,33 @@ fun TaskListScreen(
             dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Cancel") } },
         )
     }
+    pickTarget?.let { action ->
+        val ids = selectedTasks.map { it.id }
+        AlertDialog(
+            onDismissRequest = { pickTarget = null },
+            title = { Text(if (action == "move") "Move ${ids.size} to" else "Copy ${ids.size} to") },
+            text = {
+                LazyColumn {
+                    items(members.filter { action == "copy" || it.id != listId }, key = { it.id }) { l ->
+                        Text(
+                            (l.icon?.let { "$it " } ?: "") + l.name,
+                            Modifier.fillMaxWidth().clickable {
+                                pickTarget = null
+                                selected = emptySet()
+                                app.launchIo { if (action == "move") repo.moveTasks(ids, l.id) else repo.copyTasks(ids, l.id) }
+                                scope.launch {
+                                    snackbar.showSnackbar("${if (action == "move") "Moved" else "Copied"} to ${l.name}")
+                                }
+                            }.padding(vertical = 12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pickTarget = null }) { Text("Cancel") } },
+        )
+    }
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -495,13 +568,33 @@ fun CheckCircle(done: Boolean, onToggle: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-private fun TaskCard(app: DoableApp, task: TaskRow, showList: Boolean, openTask: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun TaskCard(
+    app: DoableApp,
+    task: TaskRow,
+    showList: Boolean,
+    openTask: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    selecting: Boolean = false,
+    onSelect: (String) -> Unit = {},
+    /** False where holding the row drags it (the drag reports a hold without moving instead). */
+    holdSelects: Boolean = true,
+) {
     val repo = app.container.repo
-    Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = modifier.fillMaxWidth()) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        tonalElevation = 1.dp,
+        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+        border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+        modifier = modifier.fillMaxWidth(),
+    ) {
         Row(
-            Modifier.clickable { openTask(task.id) }.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            Modifier.combinedClickable(
+                onClick = { if (selecting) onSelect(task.id) else openTask(task.id) },
+                onLongClick = if (holdSelects) ({ onSelect(task.id) }) else null,
+            ).padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CheckCircle(task.done) { app.launchIo { repo.setCompleted(task.id, !task.done) } }
@@ -573,4 +666,45 @@ private fun AddTaskBar(tint: Color, onAdd: (String) -> Unit) {
 @Composable
 private fun MenuItem(label: String, onClick: () -> Unit) {
     DropdownMenuItem(text = { Text(label) }, onClick = onClick)
+}
+
+
+/** The top bar while tasks are selected: how many, and what to do with them. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelectionBar(
+    count: Int,
+    onClose: () -> Unit,
+    onSelectAll: () -> Unit,
+    onImportant: () -> Unit,
+    onMove: () -> Unit,
+    onCopy: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.inverseSurface,
+            titleContentColor = MaterialTheme.colorScheme.inverseOnSurface,
+            navigationIconContentColor = MaterialTheme.colorScheme.inverseOnSurface,
+            actionIconContentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        ),
+        navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Cancel selection") } },
+        title = { Text("$count") },
+        actions = {
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Selection options") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    MenuItem("Select all") { menu = false; onSelectAll() }
+                    MenuItem("Mark as important") { menu = false; onImportant() }
+                    MenuItem("Move") { menu = false; onMove() }
+                    MenuItem("Copy") { menu = false; onCopy() }
+                    DropdownMenuItem(
+                        text = { Text("Delete tasks", color = MaterialTheme.colorScheme.error) },
+                        onClick = { menu = false; onDelete() },
+                    )
+                }
+            }
+        },
+    )
 }

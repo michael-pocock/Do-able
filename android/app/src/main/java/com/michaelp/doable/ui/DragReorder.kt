@@ -43,11 +43,16 @@ class DragReorderState(
     var onMove: (from: Any, to: Any) -> Unit = { _, _ -> }
     var onDrop: (key: Any, dx: Float) -> Unit = { _, _ -> }
 
+    /** Held and let go without moving: when set, called instead of [onDrop]. */
+    var onHold: ((Any) -> Unit)? = null
+    private var moved = false
+
     fun start(key: Any) {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         draggingKey = key
         offsetX = 0f
         offsetY = 0f
+        moved = false
         onStart(key)
     }
 
@@ -55,6 +60,7 @@ class DragReorderState(
         val key = draggingKey ?: return
         offsetX += dx
         offsetY += dy
+        if (kotlin.math.abs(offsetX) + kotlin.math.abs(offsetY) > HOLD_SLOP) moved = true
         val info = listState.layoutInfo
         val current = info.visibleItemsInfo.firstOrNull { it.key == key } ?: return
         val top = current.offset + offsetY
@@ -82,6 +88,7 @@ class DragReorderState(
     private fun swap(current: LazyListItemInfo, target: LazyListItemInfo) {
         // Where the dragged row will be laid out once it has moved past the target.
         val newOffset = if (target.index > current.index) target.offset + target.size - current.size else target.offset
+        moved = true
         onMove(current.key, target.key)
         offsetY -= (newOffset - current.offset)
         haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
@@ -93,7 +100,13 @@ class DragReorderState(
         draggingKey = null
         offsetX = 0f
         offsetY = 0f
-        onDrop(key, dx)
+        val hold = onHold
+        if (!moved && hold != null) hold(key) else onDrop(key, dx)
+    }
+
+    private companion object {
+        /** Movement in pixels under which a hold counts as a hold, not a drag. */
+        const val HOLD_SLOP = 24f
     }
 }
 

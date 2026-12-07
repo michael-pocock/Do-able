@@ -190,9 +190,9 @@ class SyncEngine(
     }
 
     /** Microsoft To Do commands (doable/ms/status, link, unlink, sync); they need a connection. */
-    suspend fun microsoft(command: String): JsonObject {
+    suspend fun microsoft(command: String, args: Map<String, JsonElement> = emptyMap()): JsonObject {
         ensureConnected()
-        return socket.call("doable/ms/$command").jsonObject
+        return socket.call("doable/ms/$command", args).jsonObject
     }
 
     private suspend fun ensureConnected() {

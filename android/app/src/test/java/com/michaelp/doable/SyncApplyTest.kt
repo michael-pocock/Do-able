@@ -17,6 +17,8 @@ import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -153,5 +155,30 @@ class SyncApplyTest {
 
         repo.setSort("L1", "alpha")
         assertEquals("alpha", db.dao().listPref("L1")?.sort)
+    }
+
+    @Test
+    fun selectionActions() = runTest {
+        db.dao().setMeta(MetaEntity(Repository.META_USER_ID, "ben"))
+        sync.applyChanges(json(snapshot))
+        val target = repo.createList("Other", null, null)
+        val a = repo.addTask("L1", "Bread")
+        val b = repo.addTask("L1", "Eggs")
+
+        repo.setImportant(listOf(a, b), true)
+        assertTrue(db.dao().task(a)!!.important && db.dao().task(b)!!.important)
+
+        repo.copyTasks(listOf(a, b), target)
+        assertEquals(listOf("Bread", "Eggs"), db.dao().tasksOfList(target).map { it.title })
+        assertEquals(3, db.dao().tasksOfList("L1").size)
+
+        repo.moveTasks(listOf(a, b), target)
+        assertEquals(listOf("Bread", "Eggs", "Bread", "Eggs"), db.dao().tasksOfList(target).map { it.title })
+        assertEquals(listOf("T1"), db.dao().tasksOfList("L1").map { it.id })
+
+        repo.deleteTasks(listOf(a, b))
+        assertTrue(db.dao().task(a)!!.deleted && db.dao().task(b)!!.deleted)
+        repo.restoreTasks(listOf(a))
+        assertFalse(db.dao().task(a)!!.deleted)
     }
 }
