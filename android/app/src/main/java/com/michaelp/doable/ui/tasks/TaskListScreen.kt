@@ -86,7 +86,6 @@ import com.michaelp.doable.data.Repository
 import com.michaelp.doable.data.TaskRow
 import com.michaelp.doable.ui.Format
 import com.michaelp.doable.ui.dragToReorder
-import com.michaelp.doable.ui.home.GroupPickerDialog
 import com.michaelp.doable.ui.home.ListDialog
 import com.michaelp.doable.ui.home.listColor
 import com.michaelp.doable.ui.rememberDragReorderState
@@ -134,7 +133,6 @@ fun TaskListScreen(
     val allTasks by tasksFlow.collectAsState(initial = emptyList())
     val sort = if (kind == ListKind.LIST) pref?.sort else null
     val tasks = sortTasks(allTasks, sort)
-    val groups by remember { repo.groups() }.collectAsState(initial = emptyList())
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -154,18 +152,15 @@ fun TaskListScreen(
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
     val showList = kind != ListKind.LIST
-    val showCompleted = pref?.showCompleted ?: true
     var completedOpen by rememberSaveable { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
-    var pickGroup by remember { mutableStateOf(false) }
     var pickSort by remember { mutableStateOf(false) }
     val isInbox = list?.inboxOf != null
     val shopping = kind == ListKind.LIST && list?.kind == "shopping"
     val isOwner = list?.ownerId == myId
-    val groupId = pref?.groupId
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val drag = rememberDragReorderState(listState)
@@ -305,8 +300,6 @@ fun TaskListScreen(
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 if (!isInbox) {
                                     MenuItem("Rename list") { menu = false; rename = true }
-                                    MenuItem(if (groupId == null) "Add to group" else "Move to group") { menu = false; pickGroup = true }
-                                    MenuItem(if (shared) "Sharing" else "Share list") { menu = false; openShare(listId!!) }
                                 }
                                 if (!isInbox) {
                                     MenuItem(if (shopping) "Change to task list" else "Change to shopping list") {
@@ -319,10 +312,6 @@ fun TaskListScreen(
                                     menu = false
                                     app.launchIo { repo.setSort(listId!!, null) }
                                     scope.launch { snackbar.showSnackbar("Hold a task and drag it to move it.") }
-                                }
-                                MenuItem(if (showCompleted) "Hide completed tasks" else "Show completed tasks") {
-                                    menu = false
-                                    app.launchIo { repo.setShowCompleted(listId!!, !showCompleted) }
                                 }
                                 MenuItem("Send a copy") { menu = false; sendCopy(context, title, tasks) }
                                 MenuItem("Recycle bin") { menu = false; openBin(listId!!) }
@@ -426,7 +415,7 @@ fun TaskListScreen(
                         shopping = shopping,
                     )
                 }
-                if (done.isNotEmpty() && (showCompleted || kind != ListKind.LIST)) {
+                if (done.isNotEmpty()) {
                     item(key = "completed") {
                         Row(
                             Modifier.fillMaxWidth().clickable { completedOpen = !completedOpen }.padding(8.dp),
@@ -466,15 +455,6 @@ fun TaskListScreen(
         ) { name, icon, color, _ ->
             rename = false
             app.launchIo { repo.updateList(listId!!, name, icon, color) }
-        }
-    }
-    if (pickGroup) {
-        GroupPickerDialog(groups, groupId, onDismiss = { pickGroup = false }, onNewGroup = { name ->
-            pickGroup = false
-            app.launchIo { repo.setListGroup(listId!!, repo.createGroup(name)) }
-        }) { g ->
-            pickGroup = false
-            app.launchIo { repo.setListGroup(listId!!, g) }
         }
     }
     if (pickSort) {
