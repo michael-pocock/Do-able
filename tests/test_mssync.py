@@ -577,3 +577,55 @@ async def test_lists_from_before_icons_are_fixed(hass, graph):
     wegmans_list = next(lst for lst in (await lists_full(hass, user)).values() if lst["id"] == wegmans_id)
     assert (wegmans_list["icon"], wegmans_list["name"]) == ("🧁", "Wegmans")
     assert graph.lists[wegmans]["displayName"] == "🧁 Wegmans"  # unchanged: same name as To Do shows it
+
+
+def test_positions_stay_short():
+    from custom_components.doable.positions import position_after
+
+    last = None
+    for _ in range(2000):
+        nxt = position_after(last)
+        assert last is None or nxt > last
+        assert not nxt.endswith("0")
+        last = nxt
+    assert len(last) <= 40  # 2000 appends
+    # Keys the old scheme made long still get a short successor.
+    assert position_after("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV") > "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzV"
+    assert position_after("VkrvxyzV") == "W"
+    assert position_after("z") == "z1"
+
+
+async def test_long_list_from_to_do_saves(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    walmart = graph.add_list("Walmart")
+    for n in range(450):
+        graph.add_task(walmart, f"Item {n}", status="completed" if n % 2 else "notStarted")
+    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await link(hass, user)
+    await round_(hass, user)
+    local = await local_tasks(hass, user, (await lists_by_name(hass, user))["Walmart"])
+    assert len(local) == 450
+
+
+async def test_unlink_stops_a_running_round(hass, graph, monkeypatch):
+    import asyncio
+
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    await link(hass, user)
+    started = asyncio.Event()
+    real = graph.get_all
+
+    async def slow(url):
+        started.set()
+        await asyncio.sleep(3600)
+        return await real(url)
+
+    monkeypatch.setattr(graph, "get_all", slow)
+    sync = hass.data[MS_SYNC]
+    round_task = hass.async_create_task(sync.async_sync_user(user))
+    await started.wait()
+    await asyncio.wait_for(sync.async_unlink(user), 5)
+    assert await round_task == {"status": "stopped"}
+    assert await hass.data[DOMAIN].async_read("ms_account", user) is None

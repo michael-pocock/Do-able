@@ -22,6 +22,7 @@ from homeassistant.helpers.event import async_call_later, async_track_time_inter
 
 from . import msgraph
 from .msgraph import KEEP, STEP_FIELDS, TASK_FIELDS, AuthError, GraphClient, GraphError
+from .positions import position_after
 from .store import DoableStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -31,23 +32,6 @@ DEBOUNCE_SECONDS = 20
 MAX_OPS = 400
 # More deletes than this in To Do for one list in one round is treated as a fault, not done.
 MAX_REMOTE_DELETES = 20
-
-DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
-
-def position_after(last: str | None) -> str:
-    """Same keys as the app's Positions.after: sorts after `last`, never ends in '0'."""
-    lo = last or ""
-    out = []
-    i = 0
-    while True:
-        a = DIGITS.index(lo[i]) if i < len(lo) else 0
-        if 62 - a > 1:
-            out.append(DIGITS[(a + 62) // 2])
-            return "".join(out)
-        out.append(DIGITS[a])
-        i += 1
-
 
 def _now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
@@ -87,6 +71,7 @@ class MsSync:
         self._unsubs: list[Callable[[], None]] = []
         self._debounce: Callable[[], None] | None = None
         self._syncing = False
+        self._rounds: dict[str, asyncio.Task] = {}
 
     @property
     def configured(self) -> bool:
@@ -187,6 +172,9 @@ class MsSync:
         pending = self._pending.pop(user_id, None)
         if pending and pending.get("task"):
             pending["task"].cancel()
+        running = self._rounds.get(user_id)
+        if running is not None:
+            running.cancel()  # a long round must not hold up unlinking
         async with self._lock(user_id):
             await self.store.async_read("ms_unlink", user_id)
 
@@ -207,40 +195,56 @@ class MsSync:
         if lock.locked():
             return {"status": "busy"}
         async with lock:
-            account = await self.store.async_read("ms_account", user_id)
-            if account is None:
-                return {"status": "not_linked"}
-            started = time.monotonic()
-            self._syncing = True
+            # The round runs as its own task so that unlinking can stop it at once.
+            task = self.hass.async_create_background_task(self._round(user_id), "doable microsoft round")
+            self._rounds[user_id] = task
             try:
-                session = async_get_clientsession(self.hass)
-                token = await msgraph.refresh(session, self.tenant, self.client_id, account["refresh_token"])
-                if token.get("refresh_token") and token["refresh_token"] != account["refresh_token"]:
-                    await self.store.async_read("ms_set_token", user_id, token["refresh_token"])
-                client = GraphClient(session, token["access_token"], str(self.tz))
-                await self._sync_lists(user_id, client)
-                problems: list[str] = []
-                for pair in await self.store.async_read("ms_list_maps", user_id):
-                    problem = await self._sync_list(user_id, client, pair)
-                    if problem:
-                        problems.append(problem)
-            except AuthError as err:
-                _LOGGER.warning("Microsoft sign-in for a Do-able user needs renewing: %s", err)
-                await self.store.async_read("ms_set_status", user_id, None, "sign_in_again")
-                return {"status": "error", "error": "sign_in_again"}
-            except (GraphError, OSError, TimeoutError) as err:
-                _LOGGER.warning("Microsoft To Do sync failed: %s", err)
-                await self.store.async_read("ms_set_status", user_id, None, str(err)[:200])
-                return {"status": "error", "error": str(err)[:200]}
+                return await task
+            except asyncio.CancelledError:
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
+                _LOGGER.info("Microsoft To Do round stopped")
+                return {"status": "stopped"}
             finally:
-                self._syncing = False
-            if problems:
-                await self.store.async_read("ms_set_status", user_id, _now(), "; ".join(problems)[:200])
-                _LOGGER.info("Microsoft To Do round took %.1fs: %s", time.monotonic() - started, problems)
-                return {"status": "error", "error": "; ".join(problems)[:200]}
-            await self.store.async_read("ms_set_status", user_id, _now(), None)
-            _LOGGER.debug("Microsoft To Do round took %.1fs", time.monotonic() - started)
-            return {"status": "ok"}
+                self._rounds.pop(user_id, None)
+                self._syncing = bool(self._rounds)
+
+    async def _round(self, user_id: str) -> dict[str, Any]:
+        account = await self.store.async_read("ms_account", user_id)
+        if account is None:
+            return {"status": "not_linked"}
+        started = time.monotonic()
+        self._syncing = True
+        try:
+            session = async_get_clientsession(self.hass)
+            token = await msgraph.refresh(session, self.tenant, self.client_id, account["refresh_token"])
+            if token.get("refresh_token") and token["refresh_token"] != account["refresh_token"]:
+                await self.store.async_read("ms_set_token", user_id, token["refresh_token"])
+            client = GraphClient(session, token["access_token"], str(self.tz))
+            await self._sync_lists(user_id, client)
+            problems: list[str] = []
+            for pair in await self.store.async_read("ms_list_maps", user_id):
+                problem = await self._sync_list(user_id, client, pair)
+                if problem:
+                    problems.append(problem)
+        except AuthError as err:
+            _LOGGER.warning("Microsoft sign-in for a Do-able user needs renewing: %s", err)
+            await self.store.async_read("ms_set_status", user_id, None, "sign_in_again")
+            return {"status": "error", "error": "sign_in_again"}
+        except (GraphError, OSError, TimeoutError) as err:
+            _LOGGER.warning("Microsoft To Do sync failed: %s", err)
+            await self.store.async_read("ms_set_status", user_id, None, str(err)[:200])
+            return {"status": "error", "error": str(err)[:200]}
+        finally:
+            self._syncing = False
+        if problems:
+            await self.store.async_read("ms_set_status", user_id, _now(), "; ".join(problems)[:200])
+            _LOGGER.info("Microsoft To Do round took %.1fs: %s", time.monotonic() - started, problems)
+            return {"status": "error", "error": "; ".join(problems)[:200]}
+        await self.store.async_read("ms_set_status", user_id, _now(), None)
+        _LOGGER.debug("Microsoft To Do round took %.1fs", time.monotonic() - started)
+        return {"status": "ok"}
 
     async def _mutate(self, user_id: str, rnd: _Round) -> None:
         """Apply the round's local ops; remember the revision each op produced for its task."""

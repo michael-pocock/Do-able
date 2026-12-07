@@ -27,6 +27,10 @@ from .const import (
     ROLE_MEMBER,
     ROLE_OWNER,
 )
+from .positions import position_after
+
+# Sort keys grow when tasks are inserted between others; see positions.py.
+MAX_POSITION = 255
 
 SCHEMA_VERSION = 3
 
@@ -254,21 +258,21 @@ TASK_FIELDS = {
     "due": _date(),
     "recurrence": _rule,
     "assignee": _str(64),
-    "position": _str(64, nullable=False),
+    "position": _str(MAX_POSITION, nullable=False),
     "completed_at": _datetime(),
 }
 STEP_FIELDS = {
     "task_id": _uuid,
     "title": _required_str(1000),
     "done": _bool,
-    "position": _str(64, nullable=False),
+    "position": _str(MAX_POSITION, nullable=False),
 }
-GROUP_FIELDS = {"name": _required_str(200), "position": _str(64)}
+GROUP_FIELDS = {"name": _required_str(200), "position": _str(MAX_POSITION)}
 REMINDER_FIELDS = {"remind_at": _datetime(nullable=False)}
 MY_DAY_FIELDS = {"date": _date(nullable=False)}
 LIST_PREF_FIELDS = {
     "group_id": _str(64),
-    "position": _str(64),
+    "position": _str(MAX_POSITION),
     "sort": _str(32),
     "show_completed": _bool,
 }
@@ -1228,7 +1232,7 @@ class Database(MsTables):
         last = self.conn.execute(
             "SELECT MAX(position) FROM tasks WHERE list_id = ? AND deleted = 0", (list_id,)
         ).fetchone()[0]
-        values.setdefault("position", (last or "a") + "V")
+        values.setdefault("position", position_after(last))
         task_id = str(uuid.uuid4())
         self.conn.execute("BEGIN IMMEDIATE")
         try:

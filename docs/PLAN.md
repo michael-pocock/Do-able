@@ -48,7 +48,7 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Views | Sort: importance, due date, My Day, A to Z, created | Client-side sort, saved per list per user | 1 |
 | Views | Show or hide completed tasks | Per list, per user | 1 |
 | Views | Search titles, notes and steps | Local search in the app's database | 1 |
-| Views | Drag to reorder tasks, drag to another list | Fractional `position` | 1 |
+| Views | Drag to reorder tasks, drag to another list | Fractional `position` (base-62 key, at most 255 characters; appending increments the key so it stays short) | 1 |
 | Views | List themes and backgrounds | Colour per list; photos in phase 3 | 2 |
 | Settings | Add new tasks on top, starred to top, confirm delete, completion sound | Per-user settings | 2 |
 | Platform | Works offline, syncs later | Local database plus change queue (outbox) | 1 |
@@ -254,7 +254,7 @@ Two-way sync through the Microsoft Graph To Do API (works with personal accounts
 - **How:** HA runs a sync round per linked person every 5 minutes and about 20 seconds after a change in one of their synced lists. Each round reads the lists, then each list's task delta (`/tasks/delta`, delta links saved), and pushes local changes since the last round. Changes from Microsoft are applied as that person's ops, so phones see them like any other edit.
 - **Conflicts:** three-way per field against the values both sides agreed at the last round. A field changed on one side takes that side; changed on both, Do-able's value wins, except that done wins over not done.
 - **Deletes:** deleted tasks and steps are deleted on the other side. Deleting a whole list is not passed on: the pair is unlinked and the other side keeps its copy.
-- **Delete safety:** a task is deleted in To Do only when its row in Do-able exists and is deleted or moved to another list. A task from To Do is paired only once Do-able has saved it; if saving fails, the round keeps its delta link so the same changes are read again, and the status shows the problem. A pairing without a task in Do-able is dropped and the list read again in full, never deleted in To Do. More than 20 deletes in To Do for one list in one round are held back and shown as an error. Each list round is logged at info level.
+- **Delete safety:** a task is deleted in To Do only when its row in Do-able exists and is deleted or moved to another list. A task from To Do is paired only once Do-able has saved it; if saving fails, the round keeps its delta link so the same changes are read again, and the status shows the problem. A pairing without a task in Do-able is dropped and the list read again in full, never deleted in To Do. More than 20 deletes in To Do for one list in one round are held back and shown as an error. Each list round is logged at info level. Unlinking stops a running round at once.
 - **Moves:** a task moved to another synced list is deleted and recreated on the other side (Microsoft gives it a new id).
 
 | To Do (Graph) | Ours |
