@@ -58,6 +58,79 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         queue("list", "delete", id, emptyMap())
     }
 
+    suspend fun setListIcon(id: String, icon: String?) = db.withTransaction {
+        val current = dao.list(id) ?: return@withTransaction
+        if (current.icon == icon) return@withTransaction
+        dao.upsertLists(listOf(current.copy(icon = icon)))
+        queue("list", "update", id, mapOf("icon" to (icon?.let(::str) ?: JsonNull)))
+    }
+
+    /** Puts a list into a group (or back to the top level with null), at the end. */
+    suspend fun setListGroup(listId: String, groupId: String?) = db.withTransaction {
+        val current = dao.listPref(listId) ?: ListPrefEntity(listId = listId)
+        if (current.groupId == groupId && !current.deleted) return@withTransaction
+        val position = Positions.after(if (groupId != null) dao.lastPositionInGroup(groupId) else topLevelLast())
+        dao.upsertListPrefs(listOf(current.copy(groupId = groupId, position = position, deleted = false)))
+        queue("list_pref", "update", listId, mapOf("group_id" to (groupId?.let(::str) ?: JsonNull), "position" to str(position)))
+    }
+
+    // -- groups (personal folders of lists) ------------------------------------
+
+    fun groups(): Flow<List<GroupEntity>> = dao.observeGroups()
+
+    suspend fun createGroup(name: String): String {
+        val id = UUID.randomUUID().toString()
+        db.withTransaction {
+            val position = Positions.after(topLevelLast())
+            dao.upsertGroups(listOf(GroupEntity(id = id, name = name, position = position)))
+            queue("group", "create", id, mapOf("name" to str(name), "position" to str(position)))
+        }
+        return id
+    }
+
+    suspend fun renameGroup(id: String, name: String) = db.withTransaction {
+        val current = dao.group(id) ?: return@withTransaction
+        dao.upsertGroups(listOf(current.copy(name = name)))
+        queue("group", "update", id, mapOf("name" to str(name)))
+    }
+
+    /** Deletes a group; its lists move back to the top level (the server does the same). */
+    suspend fun deleteGroup(id: String) = db.withTransaction {
+        val current = dao.group(id) ?: return@withTransaction
+        dao.upsertGroups(listOf(current.copy(deleted = true)))
+        dao.upsertListPrefs(dao.prefsInGroup(id).map { it.copy(groupId = null) })
+        queue("group", "delete", id, emptyMap())
+    }
+
+    /** One entry in a reorderable container: a list or a group. */
+    data class OrderItem(val id: String, val isGroup: Boolean, val position: String?)
+
+    /**
+     * Saves a new order for the items of one container (the top level, or one group).
+     * Positions are renumbered in order; only items whose position changes are sent.
+     */
+    suspend fun reorder(items: List<OrderItem>) = db.withTransaction {
+        var last: String? = null
+        for (item in items) {
+            val keep = item.position
+            val position = if (keep != null && (last == null || keep > last!!)) keep else Positions.after(last)
+            last = position
+            if (position == keep) continue
+            if (item.isGroup) {
+                val g = dao.group(item.id) ?: continue
+                dao.upsertGroups(listOf(g.copy(position = position)))
+                queue("group", "update", item.id, mapOf("position" to str(position)))
+            } else {
+                val p = dao.listPref(item.id) ?: ListPrefEntity(listId = item.id)
+                dao.upsertListPrefs(listOf(p.copy(position = position, deleted = false)))
+                queue("list_pref", "update", item.id, mapOf("position" to str(position)))
+            }
+        }
+    }
+
+    private suspend fun topLevelLast(): String? =
+        listOfNotNull(dao.lastListPosition(), dao.lastGroupPosition()).maxOrNull()
+
     suspend fun setShowCompleted(listId: String, show: Boolean) = db.withTransaction {
         val current = dao.listPref(listId) ?: ListPrefEntity(listId = listId)
         dao.upsertListPrefs(listOf(current.copy(showCompleted = show, deleted = false)))

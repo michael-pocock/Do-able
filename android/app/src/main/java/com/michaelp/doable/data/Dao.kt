@@ -6,6 +6,8 @@ import androidx.room.Database
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /** A task as the list screens show it. */
@@ -39,6 +41,7 @@ data class ListRow(
     @ColumnInfo(name = "open_count") val openCount: Int,
     @ColumnInfo(name = "member_count") val memberCount: Int,
     val position: String?,
+    @ColumnInfo(name = "group_id") val groupId: String?,
 )
 
 data class SmartCounts(
@@ -64,7 +67,7 @@ interface DoableDao {
 
     @Query(
         """
-        SELECT l.id, l.name, l.icon, l.color, l.inbox_of, l.owner_id, p.position,
+        SELECT l.id, l.name, l.icon, l.color, l.inbox_of, l.owner_id, p.position, p.group_id,
                (SELECT COUNT(*) FROM tasks t WHERE t.list_id = l.id AND t.deleted = 0 AND t.completed_at IS NULL) AS open_count,
                (SELECT COUNT(*) FROM members m WHERE m.list_id = l.id AND m.removed = 0) AS member_count
         FROM lists l LEFT JOIN list_prefs p ON p.list_id = l.id AND p.deleted = 0
@@ -128,6 +131,15 @@ interface DoableDao {
     @Query("SELECT * FROM list_prefs WHERE list_id = :listId AND deleted = 0")
     fun observeListPref(listId: String): Flow<ListPrefEntity?>
 
+    @Query("SELECT * FROM groups WHERE deleted = 0 ORDER BY position IS NULL, position, id")
+    fun observeGroups(): Flow<List<GroupEntity>>
+
+    @Query("SELECT * FROM groups WHERE id = :id")
+    suspend fun group(id: String): GroupEntity?
+
+    @Query("SELECT * FROM list_prefs WHERE group_id = :groupId AND deleted = 0")
+    suspend fun prefsInGroup(groupId: String): List<ListPrefEntity>
+
     @Query("SELECT * FROM notices ORDER BY id LIMIT 1")
     fun observeNotice(): Flow<NoticeEntity?>
 
@@ -166,6 +178,12 @@ interface DoableDao {
     @Query("SELECT MAX(p.position) FROM list_prefs p")
     suspend fun lastListPosition(): String?
 
+    @Query("SELECT MAX(position) FROM groups")
+    suspend fun lastGroupPosition(): String?
+
+    @Query("SELECT MAX(position) FROM list_prefs WHERE group_id = :groupId AND deleted = 0")
+    suspend fun lastPositionInGroup(groupId: String): String?
+
     @Query("SELECT id FROM tasks WHERE list_id = :listId")
     suspend fun taskIds(listId: String): List<String>
 
@@ -203,6 +221,7 @@ interface DoableDao {
     @Upsert suspend fun upsertReminders(rows: List<ReminderEntity>)
     @Upsert suspend fun upsertMyDay(rows: List<MyDayEntity>)
     @Upsert suspend fun upsertListPrefs(rows: List<ListPrefEntity>)
+    @Upsert suspend fun upsertGroups(rows: List<GroupEntity>)
 
     @Query("DELETE FROM steps WHERE task_id IN (SELECT id FROM tasks WHERE list_id = :listId)")
     suspend fun deleteStepsOfList(listId: String)
@@ -254,6 +273,7 @@ interface DoableDao {
     @Query("DELETE FROM reminders") suspend fun clearReminders()
     @Query("DELETE FROM my_day") suspend fun clearMyDay()
     @Query("DELETE FROM list_prefs") suspend fun clearListPrefs()
+    @Query("DELETE FROM groups") suspend fun clearGroups()
     @Query("DELETE FROM outbox") suspend fun clearOutbox()
     @Query("DELETE FROM notices") suspend fun clearNotices()
     @Query("DELETE FROM meta") suspend fun clearMeta()
@@ -263,11 +283,23 @@ interface DoableDao {
     entities = [
         ListEntity::class, MemberEntity::class, TaskEntity::class, StepEntity::class,
         ReminderEntity::class, MyDayEntity::class, ListPrefEntity::class,
-        OutboxEntity::class, NoticeEntity::class, MetaEntity::class,
+        OutboxEntity::class, NoticeEntity::class, MetaEntity::class, GroupEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): DoableDao
+
+    companion object {
+        /** Version 2 adds list groups. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `groups` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `position` TEXT, " +
+                        "`rev` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+                )
+            }
+        }
+    }
 }

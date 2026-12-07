@@ -188,7 +188,7 @@ class SyncEngine(
         val snap = socket.call("doable/bootstrap").jsonObject
         db.withTransaction {
             dao.clearLists(); dao.clearMembers(); dao.clearTasks(); dao.clearSteps()
-            dao.clearReminders(); dao.clearMyDay(); dao.clearListPrefs()
+            dao.clearReminders(); dao.clearMyDay(); dao.clearListPrefs(); dao.clearGroups()
             upsertRows(snap)
             dao.setMeta(MetaEntity(Repository.META_REV, snap["rev"]!!.jsonPrimitive.content))
         }
@@ -231,16 +231,17 @@ class SyncEngine(
         val me = dao.meta(Repository.META_USER_ID)
         dao.upsertReminders(rows("reminders").filter { it.str("user_id") == me }.map(ServerRows::reminder))
         dao.upsertMyDay(rows("my_day").filter { it.str("user_id") == me }.map(ServerRows::myDay))
-        dao.upsertListPrefs(rows("list_prefs").filter { it.str("user_id") == me }.map(ServerRows::listPref))
+        dao.upsertListPrefs(rows("list_prefs").filter { it.str("user_id") == me }.map(ServerRows::listPref).map { overlayPref(it) })
+        dao.upsertGroups(rows("groups").map(ServerRows::group).map { overlayGroup(it) })
     }
 
     private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
 
-    private suspend fun pending(id: String): List<Pair<String, Map<String, JsonElement>>> =
-        dao.outboxFor(id).map { it.op to parse(it.values) }
+    private suspend fun pending(id: String, entity: String): List<Pair<String, Map<String, JsonElement>>> =
+        dao.outboxFor(id).filter { it.entity == entity }.map { it.op to parse(it.values) }
 
     private suspend fun overlayTask(row: com.michaelp.doable.data.TaskEntity) =
-        pending(row.id).fold(row) { acc, (op, v) ->
+        pending(row.id, "task").fold(row) { acc, (op, v) ->
             when (op) {
                 "update" -> ServerRows.applyToTask(acc, v)
                 "delete" -> acc.copy(deleted = true)
@@ -250,7 +251,7 @@ class SyncEngine(
         }
 
     private suspend fun overlayStep(row: com.michaelp.doable.data.StepEntity) =
-        pending(row.id).fold(row) { acc, (op, v) ->
+        pending(row.id, "step").fold(row) { acc, (op, v) ->
             when (op) {
                 "update" -> ServerRows.applyToStep(acc, v)
                 "delete" -> acc.copy(deleted = true)
@@ -259,9 +260,23 @@ class SyncEngine(
         }
 
     private suspend fun overlayList(row: com.michaelp.doable.data.ListEntity) =
-        pending(row.id).fold(row) { acc, (op, v) ->
+        pending(row.id, "list").fold(row) { acc, (op, v) ->
             when (op) {
                 "update" -> ServerRows.applyToList(acc, v)
+                "delete" -> acc.copy(deleted = true)
+                else -> acc
+            }
+        }
+
+    private suspend fun overlayPref(row: com.michaelp.doable.data.ListPrefEntity) =
+        pending(row.listId, "list_pref").fold(row) { acc, (op, v) ->
+            if (op == "update" || op == "create") ServerRows.applyToPref(acc, v) else acc
+        }
+
+    private suspend fun overlayGroup(row: com.michaelp.doable.data.GroupEntity) =
+        pending(row.id, "group").fold(row) { acc, (op, v) ->
+            when (op) {
+                "update", "create" -> ServerRows.applyToGroup(acc, v)
                 "delete" -> acc.copy(deleted = true)
                 else -> acc
             }

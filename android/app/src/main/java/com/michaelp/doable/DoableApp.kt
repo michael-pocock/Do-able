@@ -27,7 +27,9 @@ class AppContainer(app: Application) {
         .pingInterval(30, TimeUnit.SECONDS) // nginx keeps the websocket open for 90 s
         .build()
     val auth = AuthRepository(app, http)
-    val db: AppDatabase = Room.databaseBuilder(app, AppDatabase::class.java, "doable.db").build()
+    val db: AppDatabase = Room.databaseBuilder(app, AppDatabase::class.java, "doable.db")
+        .addMigrations(AppDatabase.MIGRATION_1_2)
+        .build()
     val socket = HaSocket(http, auth)
     val sync = SyncEngine(db, auth, socket)
     val repo = Repository(db) {

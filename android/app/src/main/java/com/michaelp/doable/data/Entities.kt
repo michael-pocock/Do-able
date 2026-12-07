@@ -95,6 +95,16 @@ data class ListPrefEntity(
     val deleted: Boolean = false,
 )
 
+/** A personal folder of lists. */
+@Entity(tableName = "groups")
+data class GroupEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val position: String? = null,
+    val rev: Long = 0,
+    val deleted: Boolean = false,
+)
+
 /** A change waiting to be sent. batchId is fixed once sent, so a retry reuses its client_id. */
 @Entity(tableName = "outbox")
 data class OutboxEntity(
