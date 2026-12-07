@@ -5,6 +5,11 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// One version for the integration and the app, read from the integration's manifest.
+val doableVersion: String = Regex("\"version\"\\s*:\\s*\"(\\d+)\\.(\\d+)\\.(\\d+)\"")
+    .find(rootProject.file("../custom_components/doable/manifest.json").readText())!!
+    .groupValues.drop(1).joinToString(".")
+
 android {
     namespace = "com.michaelp.doable"
     compileSdk {
@@ -15,8 +20,9 @@ android {
         applicationId = "com.michaelp.doable"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionName = doableVersion
+        // 0.19.0 -> 1900: rises with every release, as Android requires.
+        versionCode = doableVersion.split(".").map(String::toInt).let { (a, b, c) -> a * 10000 + b * 100 + c }
     }
 
     // The release key comes from GitHub secrets (see .github/workflows/android.yml); it is never committed.

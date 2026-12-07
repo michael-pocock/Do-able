@@ -33,3 +33,4 @@ Self-hosted replacement for Microsoft To Do (retiring 30 June 2027): a Home Assi
 - Develop and test against a separate test HA instance (dev container), never the live home server.
 - Run `pytest` and hassfest before declaring integration work done; run `./gradlew test lint` for Android work.
 - Keep PLAN.md as the source of truth: if a decision changes, update it in the same change.
+- Bump the version in `custom_components/doable/manifest.json` in every change that will be merged (minor version per change); the release workflow publishes it and the app reads it.

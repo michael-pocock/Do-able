@@ -231,6 +231,7 @@ Package name `com.michaelp.doable`; installed from a signed APK; no Play Store a
 
 - The integration lives in a root `custom_components/doable/` folder, as the HA Marketplace (formerly HACS) requires. Households install it with Marketplace > Add from link and the repository URL.
 - CI runs hassfest, the Marketplace repository check and the tests on every push.
+- **Versions:** one version for the integration and the app, set in `custom_components/doable/manifest.json` (the app's `versionName` and `versionCode` are read from it). Every merged change bumps the minor version (0.19.0, 0.20.0, ...). A push to main that changes it runs `release.yml`, which publishes GitHub release `vX.Y.Z` with generated notes, so the Marketplace shows version numbers and release notes.
 - A dev container runs a throwaway HA with the integration linked in, on port 8123 of the dev machine, never the live server.
 
 **Icon:** a house with a tick, white on #1F5FBF (`docs/icon/`); the same mark is the integration's brand icon in Home Assistant.
