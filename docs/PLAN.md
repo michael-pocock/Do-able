@@ -213,7 +213,7 @@ A single-activity Kotlin app where the local database is the only thing the scre
 | Widget | Jetpack Glance | Home screen widget for My Day or any list |
 | Recurrence | A small RRULE library | Shows "Every 2 weeks on Mon, Wed" and computes the next date |
 
-Installed from a signed APK; no Play Store account needed. Keep the signing key safe.
+Package name `com.michaelp.doable`; installed from a signed APK; no Play Store account needed. Keep the signing key safe.
 
 ## Repository and install
 

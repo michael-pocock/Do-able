@@ -11,7 +11,7 @@ Self-hosted replacement for Microsoft To Do (retiring 30 June 2027): a Home Assi
 
 ## Fixed decisions
 
-- Integration domain `doable`; display name "Do-able"; Android package `com.<owner>.doable` (ask for `<owner>` before creating the Android project).
+- Integration domain `doable`; display name "Do-able"; Android package `com.michaelp.doable` (never change it after the first install: Android would treat it as a different app).
 - Storage: one SQLite file `/config/doable.db` (WAL), Python `sqlite3` on one connection in a dedicated single-thread executor owned by the integration (not HA's shared pool). No ORM, minimal dependencies.
 - API: custom websocket commands `doable/*` (bootstrap, changes, subscribe, mutate, share, users, settings); HTTP only for file uploads under `/api/doable/files`.
 - Sync: household-wide revision counter + `changes` log; client-generated UUIDs; `client_id` idempotency; field-level conflict detection using base values; explicit `revoked`/`gone` events when someone loses access (rules in PLAN.md).
