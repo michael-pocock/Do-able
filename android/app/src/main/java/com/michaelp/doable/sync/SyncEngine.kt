@@ -1,0 +1,298 @@
+package com.michaelp.doable.sync
+
+import android.util.Log
+import androidx.room.withTransaction
+import com.michaelp.doable.auth.AuthRepository
+import com.michaelp.doable.data.AppDatabase
+import com.michaelp.doable.data.MetaEntity
+import com.michaelp.doable.data.Repository
+import com.michaelp.doable.data.ServerRows
+import com.michaelp.doable.net.CommandException
+import com.michaelp.doable.net.HaSocket
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.util.UUID
+
+/**
+ * Keeps Room in step with the server (docs/PLAN.md, "Sync, offline and conflicts").
+ *
+ * 1. Catch up: bootstrap on first run, otherwise doable/changes since the last rev.
+ * 2. Send the outbox in order, one batch per client_id; a retry reuses the batch id.
+ * 3. While the app is open, doable/subscribe streams changes as they happen.
+ */
+class SyncEngine(
+    private val db: AppDatabase,
+    private val auth: AuthRepository,
+    private val socket: HaSocket,
+) {
+    private val dao = db.dao()
+    private val runLock = Mutex()
+    private val outboxSignal = Channel<Unit>(Channel.CONFLATED)
+
+    enum class State { Offline, Syncing, Synced, SignInNeeded }
+
+    private val _state = MutableStateFlow(State.Offline)
+    val state: StateFlow<State> = _state
+
+    private var liveJob: Job? = null
+
+    /** Call after anything is added to the outbox. */
+    fun outboxChanged() {
+        outboxSignal.trySend(Unit)
+    }
+
+    /** Stay connected and live until the scope is cancelled (the app goes to the background). */
+    fun startLive(scope: CoroutineScope) {
+        if (liveJob?.isActive == true) return
+        liveJob = scope.launch {
+            var backoff = 2_000L
+            while (true) {
+                try {
+                    runLock.withLock { connectAndCatchUp() }
+                    backoff = 2_000L
+                    coroutineScope {
+                        val (_, events) = socket.subscribe(
+                            "doable/subscribe",
+                            mapOf("since_rev" to JsonPrimitive(currentRev())),
+                        )
+                        launch {
+                            for (signal in outboxSignal) runLock.withLock { flushOutbox() }
+                        }
+                        launch { socket.awaitClosed(); throw java.io.IOException("Connection lost") }
+                        events.collect { event -> runLock.withLock { applyChanges(event) } }
+                    }
+                } catch (e: AuthRepository.AuthException) {
+                    if (e.revoked) {
+                        _state.value = State.SignInNeeded
+                        return@launch
+                    }
+                    offline(e)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    offline(e)
+                }
+                socket.close()
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(60_000L)
+            }
+        }
+    }
+
+    fun stopLive() {
+        liveJob?.cancel()
+        liveJob = null
+        socket.close()
+    }
+
+    /** One catch-up and outbox flush, then disconnect. Used by the background worker. */
+    suspend fun syncOnce(): Boolean = runLock.withLock {
+        try {
+            connectAndCatchUp()
+            true
+        } catch (e: AuthRepository.AuthException) {
+            if (e.revoked) _state.value = State.SignInNeeded
+            false
+        } catch (e: Exception) {
+            offline(e)
+            false
+        } finally {
+            if (liveJob?.isActive != true) socket.close()
+        }
+    }
+
+    private fun offline(e: Exception) {
+        Log.i(TAG, "Sync stopped: ${e.message}")
+        _state.value = State.Offline
+    }
+
+    private suspend fun connectAndCatchUp() {
+        _state.value = State.Syncing
+        socket.connect()
+        if (dao.meta(Repository.META_USER_ID) == null) {
+            val user = socket.call("auth/current_user").jsonObject
+            dao.setMeta(MetaEntity(Repository.META_USER_ID, user["id"]!!.jsonPrimitive.content))
+            dao.setMeta(MetaEntity(Repository.META_USER_NAME, user["name"]?.jsonPrimitive?.contentOrNull ?: ""))
+        }
+        val rev = dao.meta(Repository.META_REV)
+        if (rev == null) bootstrap() else applyChanges(
+            socket.call("doable/changes", mapOf("since_rev" to JsonPrimitive(rev.toLong()))).jsonObject,
+        )
+        flushOutbox()
+        _state.value = State.Synced
+    }
+
+    private suspend fun currentRev(): Long = dao.meta(Repository.META_REV)?.toLong() ?: 0
+
+    private suspend fun bootstrap() {
+        val snap = socket.call("doable/bootstrap").jsonObject
+        db.withTransaction {
+            dao.clearLists(); dao.clearMembers(); dao.clearTasks(); dao.clearSteps()
+            dao.clearReminders(); dao.clearMyDay(); dao.clearListPrefs()
+            upsertRows(snap)
+            dao.setMeta(MetaEntity(Repository.META_REV, snap["rev"]!!.jsonPrimitive.content))
+        }
+    }
+
+    /** Applies a doable/changes result or a doable/subscribe event. */
+    suspend fun applyChanges(result: JsonObject) {
+        if (result["reset"]?.jsonPrimitive?.booleanOrNull == true) {
+            bootstrap()
+            return
+        }
+        db.withTransaction {
+            result["revoked"]?.jsonArray?.forEach { removeList(it.jsonPrimitive.content) }
+            (result["gone"] as? JsonObject)?.get("tasks")?.jsonArray?.forEach { removeTask(it.jsonPrimitive.content) }
+            upsertRows(result)
+            val rev = result["rev"]?.jsonPrimitive?.longOrNull
+            if (rev != null && rev > currentRev()) dao.setMeta(MetaEntity(Repository.META_REV, rev.toString()))
+        }
+    }
+
+    private suspend fun removeList(listId: String) {
+        dao.deleteStepsOfList(listId); dao.deleteMyDayOfList(listId); dao.deleteRemindersOfList(listId)
+        dao.deleteTasksOfList(listId); dao.deleteMembersOfList(listId); dao.deleteListPref(listId)
+        dao.deleteList(listId)
+    }
+
+    private suspend fun removeTask(taskId: String) {
+        dao.deleteStepsOfTask(taskId); dao.deleteMyDayOfTask(taskId); dao.deleteReminderOfTask(taskId)
+        dao.deleteTask(taskId)
+    }
+
+    /** Stores server rows, then puts back edits still waiting in the outbox. */
+    private suspend fun upsertRows(o: JsonObject) {
+        fun rows(key: String) = o[key]?.jsonArray?.map { it.jsonObject } ?: emptyList()
+        val lists = rows("lists").map(ServerRows::list).map { overlayList(it) }
+        dao.upsertLists(lists)
+        dao.upsertMembers(rows("members").map(ServerRows::member))
+        dao.upsertTasks(rows("tasks").map(ServerRows::task).map { overlayTask(it) })
+        dao.upsertSteps(rows("steps").map(ServerRows::step).map { overlayStep(it) })
+        val me = dao.meta(Repository.META_USER_ID)
+        dao.upsertReminders(rows("reminders").filter { it.str("user_id") == me }.map(ServerRows::reminder))
+        dao.upsertMyDay(rows("my_day").filter { it.str("user_id") == me }.map(ServerRows::myDay))
+        dao.upsertListPrefs(rows("list_prefs").filter { it.str("user_id") == me }.map(ServerRows::listPref))
+    }
+
+    private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
+
+    private suspend fun pending(id: String): List<Pair<String, Map<String, JsonElement>>> =
+        dao.outboxFor(id).map { it.op to parse(it.values) }
+
+    private suspend fun overlayTask(row: com.michaelp.doable.data.TaskEntity) =
+        pending(row.id).fold(row) { acc, (op, v) ->
+            when (op) {
+                "update" -> ServerRows.applyToTask(acc, v)
+                "delete" -> acc.copy(deleted = true)
+                "restore" -> acc.copy(deleted = false)
+                else -> acc
+            }
+        }
+
+    private suspend fun overlayStep(row: com.michaelp.doable.data.StepEntity) =
+        pending(row.id).fold(row) { acc, (op, v) ->
+            when (op) {
+                "update" -> ServerRows.applyToStep(acc, v)
+                "delete" -> acc.copy(deleted = true)
+                else -> acc
+            }
+        }
+
+    private suspend fun overlayList(row: com.michaelp.doable.data.ListEntity) =
+        pending(row.id).fold(row) { acc, (op, v) ->
+            when (op) {
+                "update" -> ServerRows.applyToList(acc, v)
+                "delete" -> acc.copy(deleted = true)
+                else -> acc
+            }
+        }
+
+    private fun parse(text: String): Map<String, JsonElement> =
+        kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject
+
+    /** Sends queued changes in order until the outbox is empty. */
+    private suspend fun flushOutbox() {
+        while (true) {
+            val all = dao.outbox()
+            if (all.isEmpty()) return
+            val batch = all.first().batchId?.let { id -> all.filter { it.batchId == id } }
+                ?: all.takeWhile { it.batchId == null }.take(MAX_BATCH).also {
+                    dao.assignBatch(it.map { op -> op.seq }, UUID.randomUUID().toString())
+                }
+            val batchId = dao.outbox().first().batchId!!
+            val ops = buildJsonArray {
+                for (op in batch) add(
+                    buildJsonObject {
+                        put("op", op.op)
+                        put("entity", op.entity)
+                        put("id", op.entityId)
+                        put("values", parse(op.values).let(::JsonObject))
+                        put("base", parse(op.base).let(::JsonObject))
+                    },
+                )
+            }
+            val result = try {
+                socket.call("doable/mutate", mapOf("client_id" to JsonPrimitive(batchId), "ops" to ops)).jsonObject
+            } catch (e: CommandException) {
+                // The server refused the whole batch (bad shape). Drop it rather than retry forever.
+                Log.w(TAG, "Batch refused: ${e.message}")
+                dao.deleteOutbox(batch.map { it.seq })
+                continue
+            }
+            db.withTransaction {
+                dao.deleteOutbox(batch.map { it.seq })
+                val results = result["results"]?.jsonArray ?: JsonArray(emptyList())
+                results.forEachIndexed { i, r -> handleResult(batch[i].entity, batch[i].entityId, r.jsonObject) }
+            }
+        }
+    }
+
+    private suspend fun handleResult(entity: String, id: String, r: JsonObject) {
+        when (r["status"]?.jsonPrimitive?.content) {
+            "conflict" -> {
+                val current = r["current"] as? JsonObject ?: return
+                when (entity) {
+                    "task" -> {
+                        val task = overlayTask(ServerRows.task(current))
+                        dao.upsertTasks(listOf(task))
+                        val text = if (r["reason"]?.jsonPrimitive?.contentOrNull == "deleted") {
+                            "“${task.title}” was deleted by someone else."
+                        } else {
+                            "Someone else changed “${task.title}” first. Their version was kept."
+                        }
+                        dao.addNotice(text, task.id)
+                    }
+                    "step" -> dao.upsertSteps(listOf(overlayStep(ServerRows.step(current))))
+                    "list" -> dao.upsertLists(listOf(overlayList(ServerRows.list(current))))
+                }
+            }
+            "error" -> Log.w(TAG, "Change to $entity $id refused: ${r["error"]}")
+        }
+    }
+
+    companion object {
+        private const val TAG = "DoableSync"
+        private const val MAX_BATCH = 200
+    }
+}

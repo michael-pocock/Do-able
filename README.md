@@ -4,7 +4,7 @@ Household to-do lists stored in Home Assistant, replacing Microsoft To Do (retir
 
 ## Status
 
-Phase 1, integration only: storage, sync, sharing, repeating tasks, My Day and `todo` entities. No Android app yet.
+Phase 1. Integration: storage, sync, sharing, repeating tasks, My Day and `todo` entities. Android app: login, offline sync, lists, tasks, steps, My Day, Important, Planned and search.
 
 ## Install
 
@@ -16,6 +16,10 @@ Open the repo in the dev container (or run `scripts/setup`), then:
 
 - `scripts/test` runs the tests.
 - `scripts/develop` starts a throwaway Home Assistant on port 8123 with Do-able linked in. It never touches your live server.
+
+## Android app
+
+`android/` holds the app (package `com.michaelp.doable`). GitHub Actions builds it on every push: open the latest **Android** run under Actions and download the `doable-apk` artifact (signed) or `doable-debug-apk`. Sign in with your Home Assistant address; the app uses Home Assistant's normal login, identified by [the Do-able login page](https://michael-pocock.github.io/Do-able/).
 
 ## Websocket API
 
