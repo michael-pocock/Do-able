@@ -2,6 +2,7 @@ package com.michaelp.doable.ui.tasks
 
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
+import com.michaelp.doable.net.CommandException
 import com.michaelp.doable.sync.MsList
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material.icons.filled.Close
@@ -195,9 +196,11 @@ fun TaskListScreen(
         val l = msList ?: return
         msList = l.copy(synced = enabled)
         scope.launch {
-            val ok = withContext(Dispatchers.IO) { runCatching { app.container.sync.setMsListSync(l.listId, null, enabled) }.isSuccess }
+            val outcome = withContext(Dispatchers.IO) { runCatching { app.container.sync.setMsListSync(l.listId, null, enabled) } }
+            val ok = outcome.isSuccess
             snackbar.showSnackbar(
                 when {
+                    (outcome.exceptionOrNull() as? CommandException)?.code == "busy" -> "Wait for the last list change to finish."
                     !ok -> "Connect to Home Assistant and try again."
                     enabled -> "This list now syncs with Microsoft To Do."
                     else -> "This list no longer syncs with Microsoft To Do. Both apps keep it."

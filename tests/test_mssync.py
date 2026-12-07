@@ -948,3 +948,28 @@ async def test_one_rejected_task_does_not_stop_the_round(hass, graph):
     graph.reject_titles.clear()
     await round_(hass, user)
     assert graph.find("Stuck")[1]["importance"] == "high"
+
+
+async def test_one_list_switch_at_a_time(hass, graph, make_client):  # noqa: F811
+    anna = await make_client("Anna")
+    user = anna.user.id
+    graph.add_list("Tasks", wellknown="defaultList")
+    costco = graph.add_list("Costco")
+    graph.add_task(costco, "Tyres")
+    await anna.ok("doable/bootstrap")
+    await link(hass, user)
+    await round_(hass, user)
+
+    # Switching off and on: the second switch waits for the round that brings the list back in.
+    result = await anna.ok("doable/ms/list_sync", remote_id=costco, enabled=False)
+    assert result["removed"] is True
+    await anna.ok("doable/ms/list_sync", remote_id=costco, enabled=True)
+    assert (await anna.ok("doable/ms/status")).get("syncing") is True
+    msg = await anna.call("doable/ms/list_sync", remote_id=costco, enabled=False)
+    assert msg["error"]["code"] == "busy"
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "syncing" not in await anna.ok("doable/ms/status")
+    costco_id = (await lists_by_name(hass, user))["Costco"]
+    assert list(await local_tasks(hass, user, costco_id)) == ["Tyres"]
+    assert (await anna.ok("doable/ms/status"))["last_error"] is None
+    await anna.ok("doable/ms/list_sync", remote_id=costco, enabled=False)

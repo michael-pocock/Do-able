@@ -27,6 +27,10 @@ from .store import DoableStore
 
 _LOGGER = logging.getLogger(__name__)
 
+
+class ListBusy(Exception):
+    """Another list switch of the same person is still under way."""
+
 SYNC_INTERVAL = timedelta(minutes=5)
 DEBOUNCE_SECONDS = 20
 MAX_OPS = 400
@@ -72,6 +76,7 @@ class MsSync:
         self._debounce: Callable[[], None] | None = None
         self._syncing = False
         self._rounds: dict[str, asyncio.Task] = {}
+        self._switching: set[str] = set()  # people with a list switch (and the round after it) under way
 
     @property
     def configured(self) -> bool:
@@ -129,7 +134,7 @@ class MsSync:
         account = await self.store.async_read("ms_account", user_id)
         pending = self._pending.get(user_id)
         out: dict[str, Any] = {"configured": self.configured, "linked": account is not None}
-        if self._lock(user_id).locked():
+        if self._lock(user_id).locked() or user_id in self._switching:
             out["syncing"] = True
         if account:
             out.update(
@@ -228,6 +233,35 @@ class MsSync:
     async def async_set_list_sync(
         self, user_id: str, list_id: str | None, remote_id: str | None, enabled: bool
     ) -> dict[str, Any] | None:
+        """Switch one list's sync on or off; see _set_list_sync.
+
+        One switch at a time per person: another is refused (ListBusy) until this one, and the
+        round that brings the list in, have finished, so quick toggling can't race itself.
+        """
+        if user_id in self._switching:
+            raise ListBusy
+        self._switching.add(user_id)
+        try:
+            result = await self._set_list_sync(user_id, list_id, remote_id, enabled)
+        except BaseException:
+            self._switching.discard(user_id)
+            raise
+        if result is None or not enabled:
+            self._switching.discard(user_id)
+            return result
+
+        async def follow() -> None:
+            try:
+                await self.async_sync_user(user_id)
+            finally:
+                self._switching.discard(user_id)
+
+        self.hass.async_create_background_task(follow(), "doable microsoft sync")
+        return result
+
+    async def _set_list_sync(
+        self, user_id: str, list_id: str | None, remote_id: str | None, enabled: bool
+    ) -> dict[str, Any] | None:
         """Switch one list's sync on or off. None when the list is not the person's to choose.
 
         Off by Do-able list (its menu) converts it: both sides keep the list. Off by To Do list
@@ -275,8 +309,6 @@ class MsSync:
                         [{"op": "delete", "entity": "list", "id": lst["id"], "values": {}, "base": {}}],
                     )
                     removed = result["results"][0].get("status") == "applied"
-        if enabled:
-            self.hass.async_create_background_task(self.async_sync_user(user_id), "doable microsoft sync")
         return {"enabled": enabled, "removed": removed}
 
     async def async_unlink(self, user_id: str) -> None:
