@@ -15,6 +15,15 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     return
 
 
+@pytest.fixture(autouse=True)
+def separate_database(tmp_path, monkeypatch):
+    """Each test's Home Assistant gets its own doable.db (not one shared in the test config folder)."""
+    import custom_components.doable as integration
+
+    monkeypatch.setattr(integration, "DB_FILENAME", str(tmp_path / "ha" / "doable.db"))
+    (tmp_path / "ha").mkdir()
+
+
 @pytest.fixture
 def db(tmp_path):
     database = Database(str(tmp_path / "doable.db"))

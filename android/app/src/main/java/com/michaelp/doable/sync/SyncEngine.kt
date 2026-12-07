@@ -183,6 +183,12 @@ class SyncEngine(
         db.withTransaction { removeList(listId) }
     }
 
+    /** Microsoft To Do commands (doable/ms/status, link, unlink, sync); they need a connection. */
+    suspend fun microsoft(command: String): JsonObject {
+        ensureConnected()
+        return socket.call("doable/ms/$command").jsonObject
+    }
+
     private suspend fun ensureConnected() {
         if (socket.status.value != HaSocket.Status.Connected) {
             throw java.io.IOException("Not connected to Home Assistant")

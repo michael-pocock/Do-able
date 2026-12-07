@@ -17,6 +17,7 @@ import uuid
 
 from . import recurrence
 from .access import Access
+from .db_ms import MS_SCHEMA, MsTables
 from .const import (
     ID_NAMESPACE,
     MAX_SETTING_BYTES,
@@ -26,7 +27,7 @@ from .const import (
     ROLE_OWNER,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 MIGRATIONS: dict[int, str] = {
     1: """
@@ -146,6 +147,7 @@ MIGRATIONS: dict[int, str] = {
         PRIMARY KEY (user_id, id)
     );
     """,
+    3: MS_SCHEMA,
 }
 
 
@@ -311,7 +313,7 @@ def next_occurrence_id(task_id: str) -> str:
 # Database
 
 
-class Database:
+class Database(MsTables):
     """The Do-able database. Use from one thread only."""
 
     def __init__(self, path: str) -> None:

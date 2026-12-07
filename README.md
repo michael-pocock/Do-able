@@ -4,11 +4,15 @@ Household to-do lists stored in Home Assistant, replacing Microsoft To Do (retir
 
 ## Status
 
-Phase 1. Integration: storage, sync, sharing, repeating tasks, My Day and `todo` entities. Android app: login, offline sync, lists, tasks, steps, My Day, Important, Planned and search.
+Phase 1. Integration: storage, sync, sharing, repeating tasks, My Day, `todo` entities and two-way Microsoft To Do sync. Android app: login, offline sync, lists, tasks, steps, My Day, Important, Planned and search.
 
 ## Install
 
 In Home Assistant 2026.11 or newer, open the Marketplace (formerly HACS), choose **Add from link** and enter this repository's URL. Install Do-able, restart Home Assistant, then add the Do-able integration under Settings > Devices & services.
+
+## Microsoft To Do sync
+
+Optional, until you switch over. In the Microsoft Entra admin centre, use an app registration that allows personal Microsoft accounts, has **Allow public client flows** turned on, and has the delegated Microsoft Graph permissions `Tasks.ReadWrite` and `offline_access` (no client secret). In Home Assistant, open Settings > Devices & services > Do-able > **Configure** and enter its Application (client) ID. Then each person opens **Microsoft To Do sync** from the app's menu and links their own account with the code it shows.
 
 ## Develop
 
@@ -33,6 +37,10 @@ All commands need a logged-in HA user and only ever return lists that user is a 
 | `doable/mutate` | `client_id`, `ops[]` | `results[]` (`applied`, `conflict` with `fields` and `current`, or `error`), `rev` |
 | `doable/share` | `list_id`, `user_ids` (all members besides the owner), optional `expose_entity` | `members`, `rev` |
 | `doable/leave` | `list_id` (a member leaves a list shared with them; not the owner) | `list_id`, `rev` |
+| `doable/ms/status` | none | `configured`, `linked`, `account`, `last_sync`, `last_error`, `syncing`, `pending` (a sign-in code) |
+| `doable/ms/link` | none (links the caller's own Microsoft account) | `user_code`, `verification_uri`, `expires_at` |
+| `doable/ms/unlink` | none | `linked: false` |
+| `doable/ms/sync` | none (starts the caller's round) | `status`: `started` or `not_linked` |
 | `doable/users` | | `users[]` with `id`, `name` |
 | `doable/settings` | optional `values` | `settings` |
 

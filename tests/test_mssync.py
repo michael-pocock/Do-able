@@ -1,0 +1,410 @@
+"""Microsoft To Do sync against an in-memory stand-in for Graph."""
+
+from __future__ import annotations
+
+import itertools
+import re
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from homeassistant.core import HomeAssistant
+
+from custom_components.doable import msgraph, mssync
+from custom_components.doable.const import CONF_MS_CLIENT_ID, DOMAIN, MS_SYNC
+from custom_components.doable.msgraph import KEEP, GraphError
+
+from .conftest import new_id
+from .test_websocket import make_client  # noqa: F401  (fixture)
+
+APP_ID = "11111111-2222-3333-4444-555555555555"
+
+
+class FakeGraph:
+    """Enough of /me/todo for sync: lists, tasks with a delta per list, checklist items."""
+
+    def __init__(self) -> None:
+        self.ids = itertools.count(1)
+        self.clock = itertools.count(1)
+        self.lists: dict[str, dict[str, Any]] = {}
+        self.tasks: dict[str, dict[str, dict[str, Any]]] = {}
+        self.versions: dict[str, int] = {}
+        self.removed: dict[str, list[tuple[int, str]]] = {}
+        self.writes: list[tuple[str, str]] = []
+
+    def add_list(self, name: str, wellknown: str = "none", owner: bool = True) -> str:
+        lid = f"L{next(self.ids)}"
+        self.lists[lid] = {"id": lid, "displayName": name, "wellknownListName": wellknown, "isOwner": owner}
+        self.tasks[lid] = {}
+        self.removed[lid] = []
+        return lid
+
+    def add_task(self, lid: str, title: str, **fields: Any) -> str:
+        tid = f"T{next(self.ids)}"
+        task = {"id": tid, "title": title, "status": "notStarted", "importance": "normal",
+                "body": {"content": "", "contentType": "text"}, "isReminderOn": False,
+                "createdDateTime": f"2026-12-0{len(self.tasks[lid]) + 1}T10:00:00Z", "checklistItems": []}
+        task.update(fields)
+        self.tasks[lid][tid] = task
+        self.versions[tid] = next(self.clock)
+        return tid
+
+    def touch(self, tid: str) -> None:
+        self.versions[tid] = next(self.clock)
+
+    def find(self, title: str) -> tuple[str, dict[str, Any]]:
+        for lid, tasks in self.tasks.items():
+            for task in tasks.values():
+                if task["title"] == title:
+                    return lid, task
+        raise KeyError(title)
+
+    def titles(self, lid: str) -> list[str]:
+        return sorted(t["title"] for t in self.tasks[lid].values())
+
+    def delete_task(self, lid: str, tid: str) -> None:
+        del self.tasks[lid][tid]
+        self.removed[lid].append((next(self.clock), tid))
+
+    async def get_all(self, url: str) -> tuple[list[dict[str, Any]], str | None]:
+        if url == "/me/todo/lists":
+            return [dict(v) for v in self.lists.values()], None
+        m = re.match(r"(?:delta:(\w+):(\d+))|/me/todo/lists/(\w+)/tasks/delta", url)
+        if m:
+            lid = m.group(1) or m.group(3)
+            since = int(m.group(2) or 0)
+            now = next(self.clock)
+            out = [
+                {k: v for k, v in t.items() if k != "checklistItems" or "$expand" in url}
+                for tid, t in self.tasks[lid].items() if self.versions[tid] > since
+            ]
+            if since:
+                out += [{"id": tid, "@removed": {"reason": "deleted"}} for at, tid in self.removed[lid] if at > since]
+            return out, f"delta:{lid}:{now}"
+        m = re.match(r"/me/todo/lists/(\w+)/tasks/(\w+)/checklistItems$", url)
+        if m:
+            return [dict(i) for i in self.tasks[m.group(1)][m.group(2)]["checklistItems"]], None
+        raise AssertionError(url)
+
+    async def request(self, method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        self.writes.append((method, url))
+        body = body or {}
+        if method == "POST" and url == "/me/todo/lists":
+            return self.lists[self.add_list(body["displayName"])]
+        m = re.match(r"/me/todo/lists/(\w+)$", url)
+        if m and method == "PATCH":
+            self.lists[m.group(1)].update(body)
+            return self.lists[m.group(1)]
+        m = re.match(r"/me/todo/lists/(\w+)/tasks$", url)
+        if m and method == "POST":
+            tid = self.add_task(m.group(1), body.pop("title"), **body)
+            return self.tasks[m.group(1)][tid]
+        m = re.match(r"/me/todo/lists/(\w+)/tasks/(\w+)$", url)
+        if m:
+            lid, tid = m.groups()
+            if tid not in self.tasks[lid]:
+                raise GraphError(404, "notFound")
+            if method == "DELETE":
+                self.delete_task(lid, tid)
+                return {}
+            self.tasks[lid][tid].update(body)
+            self.touch(tid)
+            return self.tasks[lid][tid]
+        m = re.match(r"/me/todo/lists/(\w+)/tasks/(\w+)/checklistItems(?:/(\w+))?$", url)
+        if m:
+            lid, tid, cid = m.groups()
+            items = self.tasks[lid][tid]["checklistItems"]
+            self.touch(tid)
+            if method == "POST":
+                item = {"id": f"C{next(self.ids)}", "displayName": body["displayName"], "isChecked": body.get("isChecked", False)}
+                items.append(item)
+                return item
+            item = next(i for i in items if i["id"] == cid)
+            if method == "DELETE":
+                items.remove(item)
+                return {}
+            item.update(body)
+            return item
+        raise AssertionError((method, url))
+
+
+@pytest.fixture
+async def graph(hass: HomeAssistant, monkeypatch):
+    fake = FakeGraph()
+
+    async def refresh(session, tenant, client_id, token):
+        return {"access_token": "at", "refresh_token": token}
+
+    monkeypatch.setattr(msgraph, "refresh", refresh)
+    monkeypatch.setattr(mssync, "GraphClient", lambda *args: fake)
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    entry = MockConfigEntry(domain=DOMAIN, title="Do-able", options={CONF_MS_CLIENT_ID: APP_ID})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    yield fake
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+def op(kind: str, entity: str, obj_id: str, values: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"op": kind, "entity": entity, "id": obj_id, "values": values or {}}
+
+
+async def write(hass, user_id: str, *ops: dict[str, Any]) -> list[dict[str, Any]]:
+    result = await hass.data[DOMAIN].async_write("mutate", user_id, new_id(), list(ops))
+    assert all(r["status"] == "applied" for r in result["results"]), result
+    return result["results"]
+
+
+async def local_tasks(hass, user_id: str, list_id: str) -> dict[str, dict[str, Any]]:
+    tasks = await hass.data[DOMAIN].async_read("list_tasks", list_id)
+    return {t["title"]: t for t in tasks}
+
+
+async def lists_by_name(hass, user_id: str) -> dict[str, str]:
+    snap = await hass.data[DOMAIN].async_write("bootstrap", user_id)
+    return {lst["name"]: lst["id"] for lst in snap["lists"] if not lst["deleted"]}
+
+
+async def link(hass, user_id: str) -> None:
+    await hass.data[DOMAIN].async_read("ms_link", user_id, "rt", "anna@example.com")
+
+
+async def round_(hass, user_id: str) -> None:
+    result = await hass.data[MS_SYNC].async_sync_user(user_id)
+    assert result == {"status": "ok"}, result
+
+
+async def test_first_round_pairs_and_copies_both_ways(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    graph.add_task(remote_inbox, "Milk", checklistItems=[{"id": "C1", "displayName": "Oat", "isChecked": True}])
+    shopping = graph.add_list("Shopping")
+    graph.add_task(shopping, "Eggs", importance="high", dueDateTime={"dateTime": "2026-12-09T00:00:00.0000000", "timeZone": "Europe/Berlin"})
+    graph.add_list("Someone else's", owner=False)
+    graph.add_list("Flagged email", wellknown="flaggedEmails")
+
+    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    groceries, shop_local = new_id(), new_id()
+    await write(hass, user, op("create", "list", groceries, {"name": "Groceries"}),
+                op("create", "list", shop_local, {"name": "shopping"}))
+    bread, eggs = new_id(), new_id()
+    await write(hass, user, op("create", "task", bread, {"list_id": groceries, "title": "Bread"}),
+                op("create", "task", eggs, {"list_id": shop_local, "title": "Eggs"}),
+                op("create", "step", new_id(), {"task_id": bread, "title": "Wholemeal"}))
+
+    await link(hass, user)
+    await round_(hass, user)
+
+    names = await lists_by_name(hass, user)
+    assert set(names) == {"Tasks", "Groceries", "shopping"}  # nothing from lists shared with Anna
+    milk = (await local_tasks(hass, user, inbox))["Milk"]
+    steps = await hass.data[DOMAIN].async_read("_rows_in", "steps", "task_id", [milk["id"]], True)
+    assert [(s["title"], s["done"]) for s in steps] == [("Oat", True)]
+    shop_tasks = await local_tasks(hass, user, shop_local)
+    assert list(shop_tasks) == ["Eggs"]  # paired by title, not copied twice
+    assert shop_tasks["Eggs"]["important"] and shop_tasks["Eggs"]["due"] == "2026-12-09"
+
+    remote_groceries = next(lid for lid, lst in graph.lists.items() if lst["displayName"] == "Groceries")
+    assert graph.titles(remote_groceries) == ["Bread"]
+    assert graph.find("Bread")[1]["checklistItems"][0]["displayName"] == "Wholemeal"
+    assert graph.titles(shopping) == ["Eggs"]
+
+
+async def test_rounds_settle_and_changes_flow(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    milk_r = graph.add_task(remote_inbox, "Milk")
+    graph.add_task(remote_inbox, "Bin day", dueDateTime={"dateTime": "2026-12-08T00:00:00", "timeZone": "Europe/Berlin"},
+                   recurrence={"pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["tuesday"]},
+                               "range": {"type": "noEnd", "startDate": "2026-12-08"}})
+    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await link(hass, user)
+    await round_(hass, user)
+    bin_day = (await local_tasks(hass, user, inbox))["Bin day"]
+    assert bin_day["recurrence"] == "FREQ=WEEKLY;BYDAY=TU"
+
+    # A round with nothing new writes nothing on either side.
+    store = hass.data[DOMAIN]
+    rev = await store.async_read("current_rev")
+    graph.writes.clear()
+    await round_(hass, user)
+    await round_(hass, user)
+    assert await store.async_read("current_rev") == rev
+    assert graph.writes == []
+
+    # Do-able renames Milk; Microsoft completes it: both arrive.
+    milk = (await local_tasks(hass, user, inbox))["Milk"]
+    await write(hass, user, {**op("update", "task", milk["id"], {"title": "Oat milk"}), "base": {"title": "Milk"}})
+    graph.tasks[remote_inbox][milk_r].update(status="completed", completedDateTime={"dateTime": "2026-12-07T09:00:00", "timeZone": "UTC"})
+    graph.touch(milk_r)
+    await round_(hass, user)
+    milk = (await local_tasks(hass, user, inbox))["Oat milk"]
+    assert milk["completed_at"] is not None
+    assert graph.tasks[remote_inbox][milk_r]["title"] == "Oat milk"
+
+    # Both change the title: Do-able wins.
+    await write(hass, user, {**op("update", "task", milk["id"], {"title": "Milk (ours)"}), "base": {"title": "Oat milk"}})
+    graph.tasks[remote_inbox][milk_r]["title"] = "Milk (theirs)"
+    graph.touch(milk_r)
+    await round_(hass, user)
+    assert graph.tasks[remote_inbox][milk_r]["title"] == "Milk (ours)"
+    assert "Milk (ours)" in await local_tasks(hass, user, inbox)
+
+    # Deleted in Microsoft: deleted here. Deleted here: deleted in Microsoft.
+    graph.delete_task(remote_inbox, milk_r)
+    bin_day = (await local_tasks(hass, user, inbox))["Bin day"]
+    await write(hass, user, op("delete", "task", bin_day["id"]))
+    await round_(hass, user)
+    assert await local_tasks(hass, user, inbox) == {}
+    assert graph.titles(remote_inbox) == []
+
+    # And it settles again.
+    rev = await store.async_read("current_rev")
+    graph.writes.clear()
+    await round_(hass, user)
+    assert await store.async_read("current_rev") == rev
+    assert graph.writes == []
+
+
+async def test_steps_and_reminders(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    task_id, step_id = new_id(), new_id()
+    await write(hass, user, op("create", "task", task_id, {"list_id": inbox, "title": "Pack"}),
+                op("create", "step", step_id, {"task_id": task_id, "title": "Passport"}),
+                op("create", "reminder", task_id, {"remind_at": "2026-12-08T09:00:00+01:00"}))
+    await link(hass, user)
+    await round_(hass, user)
+    _, remote = graph.find("Pack")
+    assert remote["isReminderOn"] and remote["reminderDateTime"]["dateTime"].startswith("2026-12-08T09:00")
+    (item,) = remote["checklistItems"]
+
+    # Ticked in Microsoft, a step added there, our step renamed: all three settle.
+    item["isChecked"] = True
+    remote["checklistItems"].append({"id": "C99", "displayName": "Tickets", "isChecked": False})
+    graph.touch(remote["id"])
+    await write(hass, user, {**op("update", "step", step_id, {"title": "Passports"}), "base": {"title": "Passport"}})
+    await round_(hass, user)
+    steps = await hass.data[DOMAIN].async_read("_rows_in", "steps", "task_id", [task_id], True)
+    assert sorted((s["title"], s["done"]) for s in steps) == [("Passports", True), ("Tickets", False)]
+    assert sorted(i["displayName"] for i in remote["checklistItems"]) == ["Passports", "Tickets"]
+
+    # Reminder turned off in Microsoft.
+    remote["isReminderOn"] = False
+    graph.touch(remote["id"])
+    await round_(hass, user)
+    rows = await hass.data[DOMAIN].async_read("_user_rows", "reminders", user, True)
+    assert rows == []
+
+
+async def test_list_rename_and_delete_unpair(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    films = graph.add_list("Films")
+    await link(hass, user)
+    await round_(hass, user)
+    names = await lists_by_name(hass, user)
+    graph.lists[films]["displayName"] = "Movies"
+    await round_(hass, user)
+    assert "Movies" in await lists_by_name(hass, user)
+    # Deleted in Microsoft: kept here, no longer paired.
+    del graph.lists[films]
+    await round_(hass, user)
+    assert "Movies" in await lists_by_name(hass, user)
+    pairs = await hass.data[DOMAIN].async_read("ms_list_maps", user)
+    assert names["Films"] not in {p["list_id"] for p in pairs}
+
+
+async def test_ms_commands_are_per_person(hass, graph, make_client):  # noqa: F811
+    anna = await make_client("Anna")
+    eve = await make_client("Eve")
+    await link(hass, anna.user.id)
+    assert (await anna.ok("doable/ms/status"))["linked"] is True
+    assert (await eve.ok("doable/ms/status")) == {"configured": True, "linked": False}
+    # Eve unlinking removes only her own (absent) link.
+    await eve.ok("doable/ms/unlink")
+    assert (await anna.ok("doable/ms/status"))["linked"] is True
+    assert (await eve.ok("doable/ms/sync")) == {"status": "not_linked"}
+    graph.add_list("Tasks", wellknown="defaultList")
+    assert (await anna.ok("doable/ms/sync")) == {"status": "started"}
+    await hass.async_block_till_done(wait_background_tasks=True)
+    status = await anna.ok("doable/ms/status")
+    assert status["last_sync"] and status["last_error"] is None and "syncing" not in status
+    await anna.ok("doable/ms/unlink")
+    assert (await anna.ok("doable/ms/status"))["linked"] is False
+
+
+async def test_not_configured(hass, make_client):  # noqa: F811
+    entry = MockConfigEntry(domain=DOMAIN, title="Do-able")
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    anna = await make_client("Anna")
+    assert (await anna.ok("doable/ms/status"))["configured"] is False
+    msg = await anna.call("doable/ms/link")
+    assert msg["error"]["code"] == "not_configured"
+
+
+def test_repeat_patterns_round_trip():
+    tz = ZoneInfo("Europe/Berlin")
+    for rule, due in [
+        ("FREQ=DAILY", "2026-12-08"),
+        ("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR", "2026-12-07"),
+        ("FREQ=MONTHLY", "2026-12-15"),
+        ("FREQ=YEARLY", "2026-12-24"),
+    ]:
+        pattern = msgraph.pattern_from_rrule(rule, due)
+        assert msgraph.rrule_from_pattern(pattern, due) == rule
+    assert msgraph.pattern_from_rrule("FREQ=MONTHLY;BYDAY=1MO", "2026-12-07") is KEEP
+    assert msgraph.pattern_from_rrule("FREQ=DAILY", None) is KEEP
+    assert msgraph.rrule_from_pattern({"pattern": {"type": "relativeMonthly"}}, None) is KEEP
+    assert msgraph.norm_rule("RRULE:freq=weekly;byday=mo;interval=1") == "FREQ=WEEKLY;BYDAY=MO"
+    fields = msgraph.task_from_remote(
+        {"title": " Tea ", "dueDateTime": {"dateTime": "2026-12-08T23:00:00.0000000", "timeZone": "UTC"},
+         "status": "completed", "importance": "high", "body": {"content": "a\r\nb", "contentType": "text"}},
+        tz,
+    )
+    assert fields["title"] == "Tea" and fields["due"] == "2026-12-09" and fields["done"] and fields["notes"] == "a\nb"
+
+
+def test_merge_rules():
+    fields = ("title", "done")
+    base = {"title": "a", "done": False}
+    assert msgraph.merge(fields, base, {"title": "b", "done": False}, base) == ({"title": "b", "done": False}, {}, {"title": "b"})
+    assert msgraph.merge(fields, base, base, {"title": "c", "done": True}) == ({"title": "c", "done": True}, {"title": "c", "done": True}, {})
+    merged, to_local, to_remote = msgraph.merge(fields, base, {"title": "b", "done": False}, {"title": "c", "done": True})
+    assert merged == {"title": "b", "done": True}
+    merged, _, to_remote = msgraph.merge(("notes",), {"notes": "x"}, {"notes": "x"}, {"notes": KEEP})
+    assert to_remote == {}
+    assert mssync.position_after(None) == "V" and mssync.position_after("V") > "V"
+
+
+async def test_link_with_device_code(hass, aioclient_mock, make_client):  # noqa: F811
+    entry = MockConfigEntry(domain=DOMAIN, title="Do-able", options={CONF_MS_CLIENT_ID: APP_ID})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    login = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
+    aioclient_mock.post(f"{login}/devicecode", json={
+        "device_code": "dc", "user_code": "ABCD-1234", "verification_uri": "https://microsoft.com/devicelogin",
+        "expires_in": 900, "interval": 0,
+    })
+    claims = "eyJwcmVmZXJyZWRfdXNlcm5hbWUiOiJhbm5hQGV4YW1wbGUuY29tIn0"  # {"preferred_username":"anna@example.com"}
+    aioclient_mock.post(f"{login}/token", json={"access_token": "at", "refresh_token": "rt", "id_token": f"x.{claims}.y"})
+    anna = await make_client("Anna")
+    sync = hass.data[MS_SYNC]
+    sync.async_sync_user = _no_round  # the round itself is tested above
+    code = await anna.ok("doable/ms/link")
+    assert code["user_code"] == "ABCD-1234"
+    await hass.async_block_till_done(wait_background_tasks=True)
+    status = await anna.ok("doable/ms/status")
+    assert status["linked"] and status["account"] == "anna@example.com" and "pending" not in status
+    account = await hass.data[DOMAIN].async_read("ms_account", anna.user.id)
+    assert account["refresh_token"] == "rt"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def _no_round(user_id):
+    return {"status": "ok"}
