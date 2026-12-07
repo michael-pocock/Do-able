@@ -31,11 +31,11 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
 
     // -- lists ---------------------------------------------------------------
 
-    suspend fun createList(name: String, icon: String? = null, color: String? = null): String {
+    suspend fun createList(name: String, icon: String? = null, color: String? = null, kind: String = "tasks"): String {
         val id = UUID.randomUUID().toString()
         val me = userId() ?: ""
         db.withTransaction {
-            dao.upsertLists(listOf(ListEntity(id = id, name = name, icon = icon, color = color, ownerId = me, createdAt = now())))
+            dao.upsertLists(listOf(ListEntity(id = id, name = name, icon = icon, color = color, ownerId = me, createdAt = now(), kind = kind)))
             dao.upsertMembers(listOf(MemberEntity(listId = id, userId = me, role = "owner")))
             val position = Positions.after(topLevelLast())
             dao.upsertListPrefs(listOf(ListPrefEntity(listId = id, position = position)))
@@ -43,6 +43,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
                 put("name", str(name))
                 if (icon != null) put("icon", str(icon))
                 if (color != null) put("color", str(color))
+                if (kind != "tasks") put("kind", str(kind))
             }
             queue("list", "create", id, values)
             queue("list_pref", "create", id, mapOf("position" to str(position)))
@@ -68,10 +69,26 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         queue("list", "update", id, values, base)
     }
 
+    /** Makes a list a task list or a shopping list. Nothing is lost: the other type's fields are only hidden. */
+    suspend fun setListKind(id: String, kind: String) = db.withTransaction {
+        val current = dao.list(id) ?: return@withTransaction
+        if (current.kind == kind || current.inboxOf != null) return@withTransaction
+        dao.upsertLists(listOf(current.copy(kind = kind)))
+        queue("list", "update", id, mapOf("kind" to str(kind)), mapOf("kind" to str(current.kind)))
+    }
+
+    /** Items bought before in my shopping lists, for quick typing: the latest quantity of each name. */
+    suspend fun shoppingSuggestions(prefix: String): List<Pair<String, String?>> {
+        val p = prefix.trim()
+        if (p.isEmpty()) return emptyList()
+        val pattern = p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        return dao.shoppingSuggestions(pattern).filter { !it.title.equals(p, ignoreCase = true) }.map { it.title to it.quantity }
+    }
+
     /** A new list of mine with the same name, emoji, colour and tasks (open and done, with steps). */
     suspend fun duplicateList(id: String): String? {
         val source = dao.list(id) ?: return null
-        val newId = createList(source.name + " copy", source.icon, source.color)
+        val newId = createList(source.name + " copy", source.icon, source.color, source.kind)
         db.withTransaction {
             val me = userId()
             for (t in dao.tasksOfList(id)) {
@@ -83,6 +100,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
                     put("position", str(t.position))
                     if (t.notes.isNotEmpty()) put("notes", str(t.notes))
                     if (t.important) put("important", JsonPrimitive(true))
+                    t.quantity?.let { put("quantity", str(it)) }
                     t.due?.let { put("due", str(it)) }
                     t.recurrence?.let { put("recurrence", str(it)) }
                     t.completedAt?.let { put("completed_at", str(it)) }
@@ -238,13 +256,14 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         important: Boolean = false,
         due: String? = null,
         myDay: Boolean = false,
+        quantity: String? = null,
     ): String {
         val id = UUID.randomUUID().toString()
         db.withTransaction {
             val position = Positions.after(dao.lastTaskPosition(listId))
             val task = TaskEntity(
                 id = id, listId = listId, title = title, important = important, due = due,
-                position = position, createdAt = now(), createdBy = userId(),
+                position = position, createdAt = now(), createdBy = userId(), quantity = quantity,
             )
             dao.upsertTasks(listOf(task))
             val values = buildMap {
@@ -253,6 +272,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
                 put("position", str(position))
                 if (important) put("important", JsonPrimitive(true))
                 if (due != null) put("due", str(due))
+                if (quantity != null) put("quantity", str(quantity))
             }
             queue("task", "create", id, values)
             if (myDay) {
@@ -282,6 +302,8 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
     suspend fun setTitle(id: String, title: String) = updateTask(id, mapOf("title" to str(title)))
     suspend fun setNotes(id: String, notes: String) = updateTask(id, mapOf("notes" to str(notes)))
     suspend fun setDue(id: String, due: LocalDate?) = updateTask(id, mapOf("due" to (due?.let { str(it.toString()) } ?: JsonNull)))
+    suspend fun setQuantity(id: String, quantity: String?) =
+        updateTask(id, mapOf("quantity" to (quantity?.trim()?.takeIf { it.isNotEmpty() }?.take(32)?.let(::str) ?: JsonNull)))
     suspend fun setRecurrence(id: String, rule: String?) = updateTask(id, mapOf("recurrence" to (rule?.let(::str) ?: JsonNull)))
 
     suspend fun moveTask(id: String, listId: String) {
@@ -317,6 +339,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
                 put("position", str(last))
                 if (t.notes.isNotEmpty()) put("notes", str(t.notes))
                 if (t.important) put("important", JsonPrimitive(true))
+                t.quantity?.let { put("quantity", str(it)) }
                 t.due?.let { put("due", str(it)) }
                 t.recurrence?.let { put("recurrence", str(it)) }
                 t.completedAt?.let { put("completed_at", str(it)) }
@@ -443,6 +466,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
             "position" -> JsonPrimitive(t.position)
             "list_id" -> JsonPrimitive(t.listId)
             "completed_at" -> t.completedAt?.let(::JsonPrimitive) ?: JsonNull
+            "quantity" -> t.quantity?.let(::JsonPrimitive) ?: JsonNull
             else -> JsonNull
         }
     }

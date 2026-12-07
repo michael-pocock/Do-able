@@ -100,6 +100,7 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     val inMyDay = myDay?.date == repo.today()
     val listName = lists.firstOrNull { it.id == t.listId }?.name ?: ""
+    val shopping = lists.firstOrNull { it.id == t.listId }?.kind == "shopping"
 
     Scaffold(
         topBar = {
@@ -141,18 +142,24 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
                         else Icon(Icons.Outlined.StarOutline, "Mark as important", tint = DoableColors.Muted)
                     }
                 }
-                steps.forEach { step -> StepRow(app, step) }
-                AddStepField { title -> app.launchIo { repo.addStep(t.id, title) } }
+                if (!shopping) {
+                    steps.forEach { step -> StepRow(app, step) }
+                    AddStepField { title -> app.launchIo { repo.addStep(t.id, title) } }
+                }
             }
 
-            Card {
+            if (shopping) {
+                Card { QuantityField(t.quantity) { app.launchIo { repo.setQuantity(t.id, it) } } }
+            }
+
+            if (!shopping) Card {
                 Option(Icons.Filled.WbSunny, if (inMyDay) "Added to My Day" else "Add to My Day", inMyDay,
                     onClear = if (inMyDay) ({ app.launchIo { repo.setInMyDay(t.id, false) } }) else null) {
                     if (!inMyDay) app.launchIo { repo.setInMyDay(t.id, true) }
                 }
             }
 
-            Card {
+            if (!shopping) Card {
                 Option(Icons.Filled.Notifications, Format.reminder(reminder?.remindAt) ?: "Remind me", reminder != null,
                     onClear = reminder?.let { { app.launchIo { repo.setReminder(t.id, null) } } }) { pickReminder = true }
                 HorizontalDivider()
@@ -288,6 +295,22 @@ private fun AddStepField(onAdd: (String) -> Unit) {
         }),
         colors = transparentColors(),
         modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun QuantityField(value: String?, onCommit: (String?) -> Unit) {
+    var text by remember(value) { mutableStateOf(value ?: "") }
+    fun commit() { if (text.trim() != (value ?: "")) onCommit(text.trim().ifEmpty { null }) }
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it.replace("\n", "").take(32) },
+        label = { Text("Quantity") },
+        placeholder = { Text("e.g. 2 or 16 oz") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { commit() }),
+        modifier = Modifier.fillMaxWidth().padding(8.dp).onFocusLost { commit() },
     )
 }
 

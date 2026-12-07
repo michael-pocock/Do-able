@@ -27,6 +27,7 @@ data class TaskRow(
     @ColumnInfo(name = "steps_done") val stepsDone: Int,
     @ColumnInfo(name = "in_my_day") val inMyDay: Boolean,
     @ColumnInfo(name = "remind_at") val remindAt: String?,
+    val quantity: String? = null,
 ) {
     val done: Boolean get() = completedAt != null
 }
@@ -42,7 +43,10 @@ data class ListRow(
     @ColumnInfo(name = "member_count") val memberCount: Int,
     val position: String?,
     @ColumnInfo(name = "group_id") val groupId: String?,
+    val kind: String = "tasks",
 )
+
+data class Suggestion(val title: String, val quantity: String?, val last: String?)
 
 data class SmartCounts(
     @ColumnInfo(name = "my_day") val myDay: Int,
@@ -51,7 +55,7 @@ data class SmartCounts(
 )
 
 private const val TASK_ROW = """
-    SELECT t.id, t.list_id, t.title, t.notes, t.important, t.due, t.recurrence, t.position,
+    SELECT t.id, t.list_id, t.title, t.notes, t.important, t.due, t.recurrence, t.position, t.quantity,
            t.created_at, t.completed_at, l.name AS list_name,
            (SELECT COUNT(*) FROM steps s WHERE s.task_id = t.id AND s.deleted = 0) AS steps_total,
            (SELECT COUNT(*) FROM steps s WHERE s.task_id = t.id AND s.deleted = 0 AND s.done = 1) AS steps_done,
@@ -67,7 +71,7 @@ interface DoableDao {
 
     @Query(
         """
-        SELECT l.id, l.name, l.icon, l.color, l.inbox_of, l.owner_id, p.position, p.group_id,
+        SELECT l.id, l.name, l.icon, l.color, l.inbox_of, l.owner_id, l.kind, p.position, p.group_id,
                (SELECT COUNT(*) FROM tasks t WHERE t.list_id = l.id AND t.deleted = 0 AND t.completed_at IS NULL) AS open_count,
                (SELECT COUNT(*) FROM members m WHERE m.list_id = l.id AND m.removed = 0) AS member_count
         FROM lists l LEFT JOIN list_prefs p ON p.list_id = l.id AND p.deleted = 0
@@ -109,6 +113,13 @@ interface DoableDao {
 
     @Query("$TASK_ROW AND (t.title LIKE :pattern ESCAPE '\\' OR t.notes LIKE :pattern ESCAPE '\\' OR EXISTS (SELECT 1 FROM steps s WHERE s.task_id = t.id AND s.deleted = 0 AND s.title LIKE :pattern ESCAPE '\\')) ORDER BY t.completed_at IS NOT NULL, t.created_at DESC LIMIT 200")
     fun search(pattern: String, today: String): Flow<List<TaskRow>>
+
+    @Query(
+        "SELECT t.title AS title, t.quantity AS quantity, MAX(t.created_at) AS last FROM tasks t " +
+            "JOIN lists l ON l.id = t.list_id WHERE l.kind = 'shopping' AND t.title LIKE :pattern ESCAPE '\\' " +
+            "GROUP BY lower(t.title) ORDER BY last DESC LIMIT 4",
+    )
+    suspend fun shoppingSuggestions(pattern: String): List<Suggestion>
 
     @Query("SELECT * FROM tasks WHERE id = :id AND deleted = 0")
     fun observeTask(id: String): Flow<TaskEntity?>
@@ -291,7 +302,7 @@ interface DoableDao {
         ReminderEntity::class, MyDayEntity::class, ListPrefEntity::class,
         OutboxEntity::class, NoticeEntity::class, MetaEntity::class, GroupEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -305,6 +316,14 @@ abstract class AppDatabase : RoomDatabase() {
                     "CREATE TABLE IF NOT EXISTS `groups` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `position` TEXT, " +
                         "`rev` INTEGER NOT NULL, `deleted` INTEGER NOT NULL, PRIMARY KEY(`id`))",
                 )
+            }
+        }
+
+        /** Version 3 adds shopping lists: a list type and item quantities. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `lists` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'tasks'")
+                db.execSQL("ALTER TABLE `tasks` ADD COLUMN `quantity` TEXT")
             }
         }
     }

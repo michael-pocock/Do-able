@@ -38,6 +38,8 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Tasks | Promote a step to a task | Server command | 3 |
 | Tasks | Notes | `notes` (plain text, links clickable) | 1 |
 | Tasks | Categories (coloured tags) | Shared category set per household | 2 |
+| Shopping | Shopping lists: items with a quantity ("16 oz", "2"), + and − for whole numbers, "In cart" section with Clear ticked, quick entry ("2 milk", "milk x2", "16 oz milk") and autofill from items bought before | `lists.kind` = `shopping`, `tasks.quantity` (free text, up to 32 characters); schema 6. Due date, reminder, repeat, My Day and steps are hidden (kept, not deleted). The Tasks list is always a task list | 1 |
+| Shopping | Aisle grouping, in the shop's walking order | Later; only for native lists that don't sync with To Do | 3 |
 | Tasks | File attachments (To Do: up to 25 MB) | Stored under `/config/doable/files/`, 25 MB limit | 3 |
 | Tasks | Move task to another list | `list_id` change | 1 |
 | Tasks | "Created" and "Completed by" info | `created_at`, `completed_at`, `completed_by` | 1 |
@@ -120,11 +122,11 @@ Data lives in one SQLite file in HA's config folder (`/config/doable.db`, WAL mo
 
 | Table | Key fields | Notes |
 | --- | --- | --- |
-| `lists` | id, name, icon, color, owner_id, inbox_of, expose_entity, created_at, rev, deleted | Shared data; `deleted` is a tombstone so offline phones learn about deletes |
+| `lists` | id, name, icon, color, owner_id, inbox_of, expose_entity, kind, created_at, rev, deleted | Shared data; `deleted` is a tombstone so offline phones learn about deletes |
 | `list_members` | list_id, user_id, role, rev, removed | Role is `owner` or `member`; user_id is the HA user id; `removed` is kept so the removed person's phone learns about it |
 | `list_prefs` | user_id, list_id, group_id, position, sort, show_completed, rev | Per-user view of a list |
 | `groups` | user_id, id, name, position, rev, deleted | List groups (folders) are personal, as in To Do; deleting one moves its lists out. Added in schema 2 |
-| `tasks` | id, list_id, title, notes, important, due, recurrence, assignee, position, created_at, created_by, completed_at, completed_by, rev, deleted | `completed_at` set means done; `recurrence` is an RRULE such as `FREQ=WEEKLY;BYDAY=MO,WE` |
+| `tasks` | id, list_id, title, notes, important, due, recurrence, assignee, position, created_at, created_by, completed_at, completed_by, quantity, rev, deleted | `completed_at` set means done; `recurrence` is an RRULE such as `FREQ=WEEKLY;BYDAY=MO,WE` |
 | `steps` | id, task_id, title, done, position, rev, deleted | Ordered by `position` |
 | `reminders` | user_id, task_id, remind_at, rev, deleted | Per user, as in To Do: on a shared list only the person who set a reminder is reminded |
 | `my_day` | user_id, task_id, date, rev, deleted | Per user: each person plans their own day, even on shared lists. `date` is the phone's local date, so "clears at midnight" needs no server time zone |
@@ -272,6 +274,7 @@ Two-way sync through the Microsoft Graph To Do API (works with personal accounts
 
 - **Not synced:** My Day, list groups, list colour, categories, attachments, relative monthly/yearly repeats (kept as they are on each side).
 - **Repeat and due date changes from Do-able:** Graph rejects any update to a task's `recurrence` (400, "Error converting value … to type 'Microsoft.OData.Edm.Date'") and moves a repeating task to its next occurrence instead of taking a new `dueDateTime`. So when Do-able changes a task's repeat (including turning it off), or the due date of a repeating task, sync creates a new copy in To Do (with steps, categories and unreadable formatted notes copied from the old one), checks the stored due date (retrying with a UTC date if To Do shifted it, else taking To Do's date), and only then deletes the old copy. The Do-able task keeps its id. To Do's created date, attachments and My Day flag on that task are lost.
+- **Shopping quantities:** To Do has no quantity, so it travels at the end of the title in brackets, "Milk (16 oz)", and is read back out for shopping lists (and for any task that has a quantity). HA todo entities show it the same way.
 - **Per-task failures:** a 4xx from Graph on one task (other than 401, 403, 429) skips that task; the rest of the list syncs, the delta is read again next round when the change came from To Do, and the status shows "N tasks couldn't sync with To Do in list X". Sign-in, throttling and server errors still stop the round.
 
 ## Roadmap

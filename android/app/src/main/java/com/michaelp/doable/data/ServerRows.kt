@@ -19,6 +19,7 @@ object ServerRows {
         id = o.req("id"), name = o.req("name"), icon = o.str("icon"), color = o.str("color"),
         ownerId = o.req("owner_id"), inboxOf = o.str("inbox_of"), exposeEntity = o.bool("expose_entity"),
         createdAt = o.req("created_at"), rev = o.long("rev"), deleted = o.bool("deleted"),
+        kind = o.str("kind") ?: "tasks",
     )
 
     fun member(o: JsonObject) = MemberEntity(
@@ -31,7 +32,7 @@ object ServerRows {
         important = o.bool("important"), due = o.str("due"), recurrence = o.str("recurrence"),
         assignee = o.str("assignee"), position = o.str("position") ?: "", createdAt = o.req("created_at"),
         createdBy = o.str("created_by"), completedAt = o.str("completed_at"), completedBy = o.str("completed_by"),
-        rev = o.long("rev"), deleted = o.bool("deleted"),
+        rev = o.long("rev"), deleted = o.bool("deleted"), quantity = o.str("quantity"),
     )
 
     fun step(o: JsonObject) = StepEntity(
@@ -72,6 +73,7 @@ object ServerRows {
                 "position" -> r.copy(position = s?.content ?: "")
                 "list_id" -> r.copy(listId = s?.content ?: r.listId)
                 "completed_at" -> r.copy(completedAt = s?.content)
+                "quantity" -> r.copy(quantity = s?.content)
                 else -> r
             }
         }
@@ -128,6 +130,7 @@ object ServerRows {
                 "name" -> r.copy(name = s?.content ?: r.name)
                 "icon" -> r.copy(icon = s?.content)
                 "color" -> r.copy(color = s?.content)
+                "kind" -> r.copy(kind = s?.content ?: "tasks")
                 else -> r
             }
         }

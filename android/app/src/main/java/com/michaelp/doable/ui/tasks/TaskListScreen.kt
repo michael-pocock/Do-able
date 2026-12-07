@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
@@ -61,6 +63,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import com.michaelp.doable.data.ShoppingEntry
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -158,6 +163,7 @@ fun TaskListScreen(
     var pickGroup by remember { mutableStateOf(false) }
     var pickSort by remember { mutableStateOf(false) }
     val isInbox = list?.inboxOf != null
+    val shopping = kind == ListKind.LIST && list?.kind == "shopping"
     val isOwner = list?.ownerId == myId
     val groupId = pref?.groupId
     val snackbar = remember { SnackbarHostState() }
@@ -302,6 +308,12 @@ fun TaskListScreen(
                                     MenuItem(if (groupId == null) "Add to group" else "Move to group") { menu = false; pickGroup = true }
                                     MenuItem(if (shared) "Sharing" else "Share list") { menu = false; openShare(listId!!) }
                                 }
+                                if (!isInbox) {
+                                    MenuItem(if (shopping) "Change to task list" else "Change to shopping list") {
+                                        menu = false
+                                        app.launchIo { repo.setListKind(listId!!, if (shopping) "tasks" else "shopping") }
+                                    }
+                                }
                                 MenuItem("Sort by") { menu = false; pickSort = true }
                                 MenuItem("Reorder tasks") {
                                     menu = false
@@ -348,15 +360,21 @@ fun TaskListScreen(
             )
         },
         bottomBar = {
-            if (kind != ListKind.SEARCH) AddTaskBar(tint) { text ->
+            if (kind != ListKind.SEARCH) AddTaskBar(
+                tint,
+                shopping = shopping,
+                suggest = { prefix -> repo.shoppingSuggestions(prefix) },
+            ) { text, quantity ->
                 app.launchIo {
                     val target = listId ?: repo.dao.inbox()?.id ?: return@launchIo
+                    val (name, qty) = if (shopping && quantity == null) ShoppingEntry.parse(text) else text to quantity
                     repo.addTask(
                         listId = target,
-                        title = text,
+                        title = name,
                         important = kind == ListKind.IMPORTANT,
                         due = if (kind == ListKind.PLANNED) today else null,
                         myDay = kind == ListKind.MY_DAY,
+                        quantity = qty,
                     )
                 }
             }
@@ -405,20 +423,32 @@ fun TaskListScreen(
                     TaskCard(
                         app, task, showList, openTask, Modifier.dragToReorder(drag, task.id, enabled = canDrag),
                         selected = task.id in selected, selecting = selecting, onSelect = ::toggle, holdSelects = !canDrag,
+                        shopping = shopping,
                     )
                 }
                 if (done.isNotEmpty() && (showCompleted || kind != ListKind.LIST)) {
                     item(key = "completed") {
                         Row(
-                            Modifier.clickable { completedOpen = !completedOpen }.padding(8.dp),
+                            Modifier.fillMaxWidth().clickable { completedOpen = !completedOpen }.padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(if (completedOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = onTint)
-                            Text("Completed ${done.size}", fontWeight = FontWeight.SemiBold, color = onTint)
+                            Text((if (shopping) "In cart " else "Completed ") + done.size, fontWeight = FontWeight.SemiBold, color = onTint)
+                            if (shopping) {
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    val ids = done.map { it.id }
+                                    app.launchIo { repo.deleteTasks(ids) }
+                                    scope.launch {
+                                        val r = snackbar.showSnackbar("Cleared ${ids.size} ticked", actionLabel = "Undo", withDismissAction = true)
+                                        if (r == SnackbarResult.ActionPerformed) app.launchIo { repo.restoreTasks(ids) }
+                                    }
+                                }) { Text("Clear ticked", color = onTint) }
+                            }
                         }
                     }
                     if (completedOpen) items(done, key = { it.id }) {
-                        TaskCard(app, it, showList, openTask, selected = it.id in selected, selecting = selecting, onSelect = ::toggle)
+                        TaskCard(app, it, showList, openTask, selected = it.id in selected, selecting = selecting, onSelect = ::toggle, shopping = shopping)
                     }
                 }
             }
@@ -433,7 +463,7 @@ fun TaskListScreen(
             initialIcon = list!!.icon,
             initialColor = list!!.color,
             onDismiss = { rename = false },
-        ) { name, icon, color ->
+        ) { name, icon, color, _ ->
             rename = false
             app.launchIo { repo.updateList(listId!!, name, icon, color) }
         }
@@ -569,11 +599,12 @@ fun sortTasks(tasks: List<TaskRow>, sort: String?): List<TaskRow> = when (sort) 
 /** The list as plain text, for the share sheet. */
 fun listAsText(title: String, tasks: List<TaskRow>): String = buildString {
     append(title)
-    tasks.filter { !it.done }.forEach { append("\n◯ ").append(it.title) }
+    fun line(t: TaskRow) = t.title + (t.quantity?.let { " ($it)" } ?: "")
+    tasks.filter { !it.done }.forEach { append("\n◯ ").append(line(it)) }
     val done = tasks.filter { it.done }
     if (done.isNotEmpty()) {
         append("\n\nCompleted")
-        done.forEach { append("\n✓ ").append(it.title) }
+        done.forEach { append("\n✓ ").append(line(it)) }
     }
 }
 
@@ -635,6 +666,8 @@ private fun TaskCard(
     onSelect: (String) -> Unit = {},
     /** False where holding the row drags it (the drag reports a hold without moving instead). */
     holdSelects: Boolean = true,
+    /** A shopping item: its quantity instead of dates and steps. */
+    shopping: Boolean = false,
 ) {
     val repo = app.container.repo
     Surface(
@@ -659,8 +692,11 @@ private fun TaskCard(
                     textDecoration = if (task.done) TextDecoration.LineThrough else null,
                     color = if (task.done) DoableColors.Muted else MaterialTheme.colorScheme.onSurface,
                 )
-                val meta = buildList {
+                val meta = if (shopping) {
+                    buildList { if (task.notes.isNotBlank()) add("Note" to null) }
+                } else buildList {
                     if (showList) add(task.listName to null)
+                    task.quantity?.let { add(it to null) }
                     if (task.inMyDay && !showList) add("My Day" to null)
                     Format.due(task.due)?.let { add(it to if (Format.isOverdue(task.due) && !task.done) DoableColors.Overdue else null) }
                     if (task.stepsTotal > 0) add("${task.stepsDone} of ${task.stepsTotal}" to null)
@@ -676,6 +712,7 @@ private fun TaskCard(
                     }
                 }
             }
+            if (shopping) QuantityTag(app, task)
             IconButton(onClick = { app.launchIo { repo.setImportant(task.id, !task.important) } }) {
                 if (task.important) Icon(Icons.Filled.Star, "Remove importance", tint = DoableColors.Star)
                 else Icon(Icons.Outlined.StarOutline, "Mark as important", tint = DoableColors.Muted)
@@ -684,14 +721,77 @@ private fun TaskCard(
     }
 }
 
+/** A shopping item's quantity; a whole number gets − and +. */
 @Composable
-private fun AddTaskBar(tint: Color, onAdd: (String) -> Unit) {
+private fun QuantityTag(app: DoableApp, task: TaskRow) {
+    val repo = app.container.repo
+    val count = ShoppingEntry.count(task.quantity)
+    if (count != null && !task.done) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, if (count > 1) "${count - 1}" else null) } }) {
+                Icon(Icons.Filled.Remove, "One fewer", tint = DoableColors.Muted)
+            }
+            Text("$count", fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, "${count + 1}") } }) {
+                Icon(Icons.Filled.Add, "One more", tint = DoableColors.Muted)
+            }
+        }
+    } else if (task.quantity != null) {
+        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+            Text(task.quantity, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+        }
+    } else if (!task.done) {
+        IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, "2") } }) {
+            Icon(Icons.Filled.Add, "Add a quantity", tint = DoableColors.Muted)
+        }
+    }
+}
+
+@Composable
+private fun AddTaskBar(
+    tint: Color,
+    shopping: Boolean = false,
+    suggest: suspend (String) -> List<Pair<String, String?>> = { emptyList() },
+    onAdd: (String, String?) -> Unit,
+) {
     var text by rememberSaveable { mutableStateOf("") }
+    var suggestions by remember { mutableStateOf<List<Pair<String, String?>>>(emptyList()) }
+    LaunchedEffect(text, shopping) {
+        suggestions = if (shopping && text.isNotBlank()) {
+            val (name, _) = ShoppingEntry.parse(text)
+            runCatching { suggest(name) }.getOrDefault(emptyList())
+        } else emptyList()
+    }
     fun submit() {
-        if (text.isNotBlank()) onAdd(text.trim())
+        if (text.isNotBlank()) onAdd(text.trim(), null)
         text = ""
     }
     Surface(color = tint, modifier = Modifier.imePadding()) {
+      Column {
+        if (suggestions.isNotEmpty()) {
+            // Items bought before: tap to add with the quantity used last time, or the one typed now.
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                suggestions.forEach { (name, qty) ->
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        tonalElevation = 3.dp,
+                        modifier = Modifier.clickable {
+                            val typed = ShoppingEntry.parse(text).second
+                            onAdd(name, typed ?: qty)
+                            text = ""
+                        },
+                    ) {
+                        Text(
+                            name + (qty?.let { " · $it" } ?: ""),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
         Surface(
             shape = RoundedCornerShape(12.dp),
             tonalElevation = 2.dp,
@@ -701,7 +801,7 @@ private fun AddTaskBar(tint: Color, onAdd: (String) -> Unit) {
                 value = text,
                 onValueChange = { text = it },
                 leadingIcon = { Icon(Icons.Filled.Add, null, tint = DoableColors.Accent) },
-                placeholder = { Text("Add a task") },
+                placeholder = { Text(if (shopping) "Add an item, e.g. 2 milk" else "Add a task") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submit() }),
@@ -714,6 +814,7 @@ private fun AddTaskBar(tint: Color, onAdd: (String) -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+      }
     }
 }
 

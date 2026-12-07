@@ -28,7 +28,7 @@ class AppContainer(app: Application) {
         .build()
     val auth = AuthRepository(app, http)
     val db: AppDatabase = Room.databaseBuilder(app, AppDatabase::class.java, "doable.db")
-        .addMigrations(AppDatabase.MIGRATION_1_2)
+        .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
         .build()
     val socket = HaSocket(http, auth)
     val sync = SyncEngine(db, auth, socket)

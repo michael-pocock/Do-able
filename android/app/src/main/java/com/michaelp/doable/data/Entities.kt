@@ -22,6 +22,8 @@ data class ListEntity(
     @ColumnInfo(name = "created_at") val createdAt: String,
     val rev: Long = 0,
     val deleted: Boolean = false,
+    /** "tasks" or "shopping". */
+    @ColumnInfo(defaultValue = "tasks") val kind: String = "tasks",
 )
 
 @Entity(tableName = "members", primaryKeys = ["list_id", "user_id"])
@@ -50,6 +52,8 @@ data class TaskEntity(
     @ColumnInfo(name = "completed_by") val completedBy: String? = null,
     val rev: Long = 0,
     val deleted: Boolean = false,
+    /** A shopping item's amount, free text such as "16 oz" or "2". */
+    val quantity: String? = null,
 ) {
     val done: Boolean get() = completedAt != null
 }

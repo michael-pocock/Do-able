@@ -27,6 +27,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -106,9 +107,12 @@ fun ListDialog(
     initialName: String = "",
     initialIcon: String? = null,
     initialColor: String? = null,
+    /** Offer Tasks or Shopping (when creating a list). */
+    showKind: Boolean = false,
     onDismiss: () -> Unit,
-    onConfirm: (name: String, icon: String?, color: String?) -> Unit,
+    onConfirm: (name: String, icon: String?, color: String?, kind: String) -> Unit,
 ) {
+    var kind by rememberSaveable { mutableStateOf("tasks") }
     var name by rememberSaveable { mutableStateOf(initialName) }
     var icon by rememberSaveable { mutableStateOf(initialIcon) }
     var color by rememberSaveable { mutableStateOf(initialColor) }
@@ -145,6 +149,19 @@ fun ListDialog(
                         ),
                         modifier = Modifier.weight(1f).focusRequester(focus),
                     )
+                }
+                if (showKind) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        listOf("tasks" to "Tasks", "shopping" to "Shopping").forEach { (key, label) ->
+                            Row(
+                                Modifier.clickable { kind = key }.padding(end = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(selected = kind == key, onClick = { kind = key })
+                                Text(label)
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 if (picking) {
@@ -184,7 +201,7 @@ fun ListDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = finalName.isNotBlank(), onClick = { onConfirm(finalName, finalIcon, color) }) { Text(confirmLabel) }
+            TextButton(enabled = finalName.isNotBlank(), onClick = { onConfirm(finalName, finalIcon, color, kind) }) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
