@@ -585,11 +585,14 @@ def test_migrates_schema_1_to_latest(tmp_path):
     list_id = make_list(first)
     for table in ("groups", "ms_accounts", "ms_lists", "ms_tasks", "ms_steps", "ms_choices", "ms_remote_lists"):
         first.conn.execute(f"DROP TABLE {table}")
+    first.conn.execute("ALTER TABLE lists DROP COLUMN kind")
+    first.conn.execute("ALTER TABLE tasks DROP COLUMN quantity")
     first.conn.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
     first.close()
     second = Database(path)
     assert second.get_list(list_id)["name"] == "Groceries"
-    assert second._meta("schema_version", "0") == "5"  # noqa: SLF001
+    assert second._meta("schema_version", "0") == "6"  # noqa: SLF001
+    assert second.get_list(list_id)["kind"] == "tasks"
     assert second.ms_linked_users() == []
     assert run(second, ANNA, op("group", "create", new_id(), {"name": "x"}))["status"] == "applied"
     second.close()

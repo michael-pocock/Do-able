@@ -264,11 +264,12 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openMicros
         ListDialog(
             title = "New list",
             confirmLabel = "Create list",
+            showKind = true,
             onDismiss = { newList = false },
-            onConfirm = { name, icon, color ->
+            onConfirm = { name, icon, color, kind ->
                 newList = false
                 app.launchIo {
-                    val id = repo.createList(name, icon, color)
+                    val id = repo.createList(name, icon, color, kind)
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { openList(ListKind.LIST, id) }
                 }
             },

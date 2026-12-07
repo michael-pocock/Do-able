@@ -28,11 +28,12 @@ from .const import (
     ROLE_OWNER,
 )
 from .positions import position_after
+from .quantity import MAX_QUANTITY
 
 # Sort keys grow when tasks are inserted between others; see positions.py.
 MAX_POSITION = 255
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 MIGRATIONS: dict[int, str] = {
     1: """
@@ -157,7 +158,14 @@ MIGRATIONS: dict[int, str] = {
     4: "ALTER TABLE ms_accounts ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
     # Which lists sync with Microsoft To Do.
     5: MS_CHOICES_SCHEMA,
+    # Shopping lists: a list type, and a quantity per item ("16 oz").
+    6: """
+    ALTER TABLE lists ADD COLUMN kind TEXT NOT NULL DEFAULT 'tasks';
+    ALTER TABLE tasks ADD COLUMN quantity TEXT
+    """,
 }
+
+LIST_KINDS = ("tasks", "shopping")
 
 
 class OpError(Exception):
@@ -241,6 +249,17 @@ def _rule(value: Any) -> Any:
         raise OpError("invalid_value", f"repeat rule: {err}") from err
 
 
+def _kind(value: Any) -> str:
+    if value not in LIST_KINDS:
+        raise OpError("invalid_value", "list type must be tasks or shopping")
+    return value
+
+
+def _quantity(value: Any) -> Any:
+    value = _str(MAX_QUANTITY)(value)
+    return value.strip() or None if value is not None else None
+
+
 def _uuid(value: Any) -> str:
     try:
         return str(uuid.UUID(value))
@@ -253,6 +272,7 @@ LIST_FIELDS = {
     "icon": _str(32),
     "color": _str(16),
     "expose_entity": _bool,
+    "kind": _kind,
 }
 TASK_FIELDS = {
     "list_id": _uuid,
@@ -264,6 +284,7 @@ TASK_FIELDS = {
     "assignee": _str(64),
     "position": _str(MAX_POSITION, nullable=False),
     "completed_at": _datetime(),
+    "quantity": _quantity,
 }
 STEP_FIELDS = {
     "task_id": _uuid,
@@ -793,8 +814,8 @@ class Database(MsTables):
             raise OpError("missing_field", "name")
         now = _now()
         self.conn.execute(
-            "INSERT INTO lists (id, name, icon, color, owner_id, inbox_of, expose_entity, created_at, rev)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            "INSERT INTO lists (id, name, icon, color, owner_id, inbox_of, expose_entity, kind, created_at, rev)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
             (
                 list_id,
                 values["name"],
@@ -803,6 +824,7 @@ class Database(MsTables):
                 user_id,
                 user_id if inbox else None,
                 values.get("expose_entity", 0),
+                "tasks" if inbox else values.get("kind", "tasks"),
                 now,
             ),
         )
@@ -825,6 +847,8 @@ class Database(MsTables):
         if kind == "update":
             if current["deleted"]:
                 return {"status": "conflict", "reason": "deleted", "current": current}
+            if current["inbox_of"] and values.get("kind", "tasks") != "tasks":
+                raise OpError("inbox", "the Tasks list is always a task list")
             apply, conflicts = self._merge(current, values, base)
             rev = current["rev"]
             if apply:
@@ -905,8 +929,8 @@ class Database(MsTables):
         completed_at = values.get("completed_at")
         self.conn.execute(
             "INSERT INTO tasks (id, list_id, title, notes, important, due, recurrence, assignee, position,"
-            " created_at, created_by, completed_at, completed_by, rev) VALUES"
-            " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            " created_at, created_by, completed_at, completed_by, quantity, rev) VALUES"
+            " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
             (
                 task_id,
                 values["list_id"],
@@ -921,6 +945,7 @@ class Database(MsTables):
                 user_id,
                 completed_at,
                 user_id if completed_at else None,
+                values.get("quantity"),
             ),
         )
         rev = self._log("tasks", task_id, "create", user_id, list_id=values["list_id"], fields=values)
@@ -958,6 +983,7 @@ class Database(MsTables):
                 "recurrence": rule,
                 "assignee": task["assignee"],
                 "position": task["position"],
+                "quantity": task["quantity"],
             },
         )
         for step in self._rows_in("steps", "task_id", [task["id"]], True):

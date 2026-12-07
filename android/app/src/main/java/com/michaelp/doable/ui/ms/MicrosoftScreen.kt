@@ -111,6 +111,7 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
 
     var lists by remember { mutableStateOf<List<MsList>>(emptyList()) }
     var confirmRemove by remember { mutableStateOf<MsList?>(null) }
+    var switching by remember { mutableStateOf(false) }
 
     suspend fun load() {
         status = runCatching { MsStatus.parse(sync.microsoft("status")) }
@@ -122,15 +123,20 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
 
     /** convert keeps the Do-able list (and its sharing) and only stops syncing it. */
     fun switchList(list: MsList, enabled: Boolean, convert: Boolean = false) {
+        if (switching) return
+        switching = true
         lists = lists.map { if (it == list) it.copy(synced = enabled) else it }
         scope.launch {
             try {
                 if (convert && list.listId != null) sync.setMsListSync(list.listId, null, false)
                 else sync.setMsListSync(null, list.remoteId, enabled)
+            } catch (e: CommandException) {
+                error = if (e.code == "busy") "Wait for the last list change to finish." else e.message
             } catch (e: Exception) {
                 error = "Couldn't change “${list.name}”. Connect to Home Assistant and try again."
             }
-            load()
+            switching = false
+            refreshes++ // reload, and keep the switches locked while the list is brought in
         }
     }
 
@@ -237,7 +243,7 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
                                 Switch(
                                     checked = l.synced,
                                     onCheckedChange = { on -> if (on) switchList(l, true) else confirmRemove = l },
-                                    enabled = !s.paused,
+                                    enabled = !s.paused && !switching && !s.syncing,
                                 )
                             }
                         }

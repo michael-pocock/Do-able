@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import re
 from datetime import date, timedelta
@@ -35,6 +36,7 @@ class FakeGraph:
         self.removed: dict[str, list[tuple[int, str]]] = {}
         self.writes: list[tuple[str, str]] = []
         self.reject_titles: set[str] = set()  # PATCHes to tasks with these titles fail with 400
+        self.gate: asyncio.Event | None = None  # when set, reads wait for it (a round in progress)
         self.shift_repeat_due = False  # like Graph, move a new repeating task's local-time due a day on
 
     def add_list(self, name: str, wellknown: str = "none", owner: bool = True) -> str:
@@ -72,6 +74,8 @@ class FakeGraph:
         self.removed[lid].append((next(self.clock), tid))
 
     async def get_all(self, url: str) -> tuple[list[dict[str, Any]], str | None]:
+        if self.gate is not None:
+            await self.gate.wait()
         if url == "/me/todo/lists":
             return [dict(v) for v in self.lists.values()], None
         m = re.match(r"(?:delta:(\w+):(\d+))|/me/todo/lists/(\w+)/tasks/delta", url)
@@ -948,3 +952,60 @@ async def test_one_rejected_task_does_not_stop_the_round(hass, graph):
     graph.reject_titles.clear()
     await round_(hass, user)
     assert graph.find("Stuck")[1]["importance"] == "high"
+
+
+async def test_one_list_switch_at_a_time(hass, graph, make_client):  # noqa: F811
+    anna = await make_client("Anna")
+    user = anna.user.id
+    graph.add_list("Tasks", wellknown="defaultList")
+    costco = graph.add_list("Costco")
+    graph.add_task(costco, "Tyres")
+    await anna.ok("doable/bootstrap")
+    await link(hass, user)
+    await round_(hass, user)
+
+    # Switching off and on: the second switch waits for the round that brings the list back in.
+    result = await anna.ok("doable/ms/list_sync", remote_id=costco, enabled=False)
+    assert result["removed"] is True
+    graph.gate = asyncio.Event()  # hold the round that brings the list back in
+    await anna.ok("doable/ms/list_sync", remote_id=costco, enabled=True)
+    assert (await anna.ok("doable/ms/status")).get("syncing") is True
+    msg = await anna.call("doable/ms/list_sync", remote_id=costco, enabled=False)
+    assert msg["error"]["code"] == "busy"
+    graph.gate.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "syncing" not in await anna.ok("doable/ms/status")
+    costco_id = (await lists_by_name(hass, user))["Costco"]
+    assert list(await local_tasks(hass, user, costco_id)) == ["Tyres"]
+    assert (await anna.ok("doable/ms/status"))["last_error"] is None
+    await anna.ok("doable/ms/list_sync", remote_id=costco, enabled=False)
+
+
+async def test_shopping_quantity_travels_in_the_title(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    aldi = graph.add_list("Aldi")
+    graph.add_task(aldi, "Eggs (12)")
+    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    shop = new_id()
+    await write(hass, user, op("create", "list", shop, {"name": "Aldi", "kind": "shopping"}))
+    milk = new_id()
+    await write(hass, user, op("create", "task", milk, {"list_id": shop, "title": "Milk", "quantity": "16 oz", "position": "a"}))
+    await link(hass, user)
+    await round_(hass, user)
+    assert graph.titles(aldi) == ["Eggs (12)", "Milk (16 oz)"]
+    local = await local_tasks(hass, user, shop)
+    assert local["Eggs"]["quantity"] == "12" and local["Milk"]["quantity"] == "16 oz"
+
+    # A new quantity in Do-able, and one changed in To Do.
+    await write(hass, user, {**op("update", "task", milk, {"quantity": "2"}), "base": {"quantity": "16 oz"}})
+    _, eggs = graph.find("Eggs (12)")
+    eggs["title"] = "Eggs (6)"
+    graph.touch(eggs["id"])
+    await round_(hass, user)
+    assert graph.titles(aldi) == ["Eggs (6)", "Milk (2)"]
+    local = await local_tasks(hass, user, shop)
+    assert sorted(local) == ["Eggs", "Milk"] and local["Eggs"]["quantity"] == "6"
+    graph.writes.clear()
+    await round_(hass, user)
+    assert graph.writes == []

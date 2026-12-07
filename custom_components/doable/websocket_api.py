@@ -13,6 +13,7 @@ from homeassistant.core import HomeAssistant, callback
 from .const import DOMAIN, MAX_OPS_PER_MUTATION, MS_SYNC
 from .db import Database, OpError
 from .msgraph import GraphError
+from .mssync import ListBusy
 from .store import DoableStore
 
 OP_SCHEMA = vol.Schema(
@@ -333,7 +334,11 @@ async def ws_ms_list_sync(hass, connection, msg) -> None:
     list_id, remote_id = msg.get("list_id"), msg.get("remote_id")
     result = None
     if sync is not None and (list_id is not None or remote_id is not None):
-        result = await sync.async_set_list_sync(user_id, list_id, remote_id, msg["enabled"])
+        try:
+            result = await sync.async_set_list_sync(user_id, list_id, remote_id, msg["enabled"])
+        except ListBusy:
+            connection.send_error(msg["id"], "busy", "Wait for the last list change to finish")
+            return
     if result is None:
         connection.send_error(msg["id"], "not_found", "No such list of yours")
         return
