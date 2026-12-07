@@ -176,6 +176,13 @@ class SyncEngine(
         }
     }
 
+    /** Leaves a list someone else shared with me; it disappears from this phone at once. */
+    suspend fun leave(listId: String) = runLock.withLock {
+        ensureConnected()
+        socket.call("doable/leave", mapOf("list_id" to JsonPrimitive(listId)))
+        db.withTransaction { removeList(listId) }
+    }
+
     private suspend fun ensureConnected() {
         if (socket.status.value != HaSocket.Status.Connected) {
             throw java.io.IOException("Not connected to Home Assistant")

@@ -128,4 +128,30 @@ class SyncApplyTest {
         runCatching { sync.applyChanges(json("""{"reset":true,"rev":20}""")) }
         assertEquals(before, repo.lists().first().size)
     }
+
+    @Test
+    fun moveTaskDuplicateAndListStyle() = runTest {
+        db.dao().setMeta(MetaEntity(Repository.META_USER_ID, "ben"))
+        sync.applyChanges(json(snapshot))
+        val t2 = repo.addTask("L1", "Bread")
+        val t3 = repo.addTask("L1", "Eggs")
+        suspend fun positions() = db.dao().tasksOfList("L1").map { it.id }
+        assertEquals(listOf("T1", t2, t3), positions())
+        // Eggs dragged to the top.
+        val order = listOf(t3, "T1", t2).map { id -> id to db.dao().task(id)!!.position }
+        repo.moveTaskTo(order, t3)
+        assertEquals(listOf(t3, "T1", t2), positions())
+
+        repo.updateList("L1", "Food", "🛒", "green")
+        val list = db.dao().list("L1")!!
+        assertEquals(Triple("Food", "🛒", "green"), Triple(list.name, list.icon, list.color))
+
+        val copy = repo.duplicateList("L1")!!
+        assertEquals("Food copy", db.dao().list(copy)!!.name)
+        assertEquals(listOf("Eggs", "Milk", "Bread"), db.dao().tasksOfList(copy).map { it.title })
+        assertEquals(listOf("Oat"), db.dao().stepsOfTask(db.dao().tasksOfList(copy)[1].id).map { it.title })
+
+        repo.setSort("L1", "alpha")
+        assertEquals("alpha", db.dao().listPref("L1")?.sort)
+    }
 }

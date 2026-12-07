@@ -72,6 +72,8 @@ The app holds three kinds of list side by side in one list drawer, each marked w
 - **Linked lists:** pick any existing HA `todo` entity to show in the app. Features the source cannot store (steps, reminders, repeat, star) are hidden for that list. Linked lists are never copied into Do-able's database.
 - **Who can be added:** Home Assistant users only. Guests without an HA account are out of scope for now (decided 7 Dec 2026).
 - **Sharing from the app:** the list's share button opens the Share screen. The owner adds or removes Home Assistant people and turns the HA to-do entity on or off. Sharing needs a connection (it goes straight to `doable/share`, not the outbox), because other people see it at once. Shared lists are exposed to HA by default when first shared. Members see who has the list.
+- **Leaving:** a member can leave a shared list from the list's menu (`doable/leave`, needs a connection). The owner deletes the list instead.
+- **Home and list menus (app):** on Home, hold a list or group and drag to move it; a list dropped under a group's header or between its lists joins that group, and one dropped after a group's last list can be pulled left to stay outside it. Group headers have a menu (rename, ungroup). Everything else about a list is in the list's own menu: rename (title, emoji and colour together), move to group, share, sort by, reorder tasks (hold and drag), send a copy, duplicate, delete or leave. List colour is the list's shared `color` (one of blue, purple, pink, red, green, teal, grey); an emoji typed at the start of a title becomes the list's icon.
 - **Backup:** Do-able lists are in HA backups; local lists only in Android's own phone backup, which the app opts into.
 
 ## Architecture
@@ -150,6 +152,7 @@ The app talks to HA over HA's own websocket connection, using custom commands re
 | `doable/subscribe` | nothing | A live stream: one event per change the user may see, with its `rev` |
 | `doable/mutate` | `client_id`, a list of ops (create, update, delete) with base values | Per op: `applied` with new `rev`, or `conflict` with the server's current values |
 | `doable/share` | `list_id`, `user_ids` (the full set of members besides the owner; owner only), optional `expose_entity` | The updated member list |
+| `doable/leave` | `list_id` (a member removes themselves; the owner deletes the list instead) | `list_id`, `rev`; the member gets a `revoked` event |
 | `doable/users` | nothing | HA users who can be added to lists (people, not system users) |
 | `doable/settings` | key and value (or nothing, to read) | The user's settings |
 | `POST /api/doable/files` | multipart file, `task_id` | Attachment record (25 MB limit) |
@@ -238,35 +241,38 @@ Screen designs (static HTML mockups, 390x844) are in `docs/designs/`: Home, My D
 5. **Sidebar panel:** render all task text as plain text (no HTML injection), since the panel runs with the user's HA session.
 6. **Lost phone:** family accounts are non-admin in HA; tokens revocable from the HA profile.
 7. **Backups:** HA backups stay encrypted (default); the database uses WAL and a pre-backup checkpoint.
-8. **Migration tokens:** delete Microsoft Graph tokens after the import.
+8. **Microsoft tokens:** each person links their own Microsoft account; the refresh token is stored in `doable.db` (like HA's own tokens in `.storage`), never sent to phones, and deleted when the person unlinks or at switch-over.
 
-## Migration from Microsoft To Do
+## Microsoft To Do sync (until switch-over)
 
-Import through the Microsoft Graph To Do API (works with personal accounts), once per household member, after phase 1 ships and well before 30 June 2027.
+Two-way sync through the Microsoft Graph To Do API (works with personal accounts), so the household can use both apps side by side until switching over before 30 June 2027. It replaces the one-off import.
+
+- **Linking:** the HA admin enters the Application (client) ID of an Entra app registration (personal accounts allowed, public client flows on, delegated `Tasks.ReadWrite` and `offline_access`) in the integration's options. Each person then links their own Microsoft account from the app with the device-code flow (`doable/ms/link`): the app shows a code and opens microsoft.com/devicelogin; HA polls for the token. No client secret; the token stays in HA.
+- **What syncs:** lists the person owns on both sides. Microsoft's Tasks list (`wellknownListName = defaultList`) pairs with the person's Tasks list. Lists shared with the person (on either side) are synced by their owner only, so nothing is duplicated. Flagged-email lists are skipped. Lists created on either side appear on the other.
+- **How:** HA runs a sync round per linked person every 5 minutes and about 20 seconds after a change in one of their synced lists. Each round reads the lists, then each list's task delta (`/tasks/delta`, delta links saved), and pushes local changes since the last round. Changes from Microsoft are applied as that person's ops, so phones see them like any other edit.
+- **Conflicts:** three-way per field against the values both sides agreed at the last round. A field changed on one side takes that side; changed on both, Do-able's value wins, except that done wins over not done.
+- **Deletes:** deleted tasks and steps are deleted on the other side. Deleting a whole list is not passed on: the pair is unlinked and the other side keeps its copy.
+- **Moves:** a task moved to another synced list is deleted and recreated on the other side (Microsoft gives it a new id).
 
 | To Do (Graph) | Ours |
 | --- | --- |
 | `todoTaskList` displayName | `lists.name` |
-| task title, body | `title`, `notes` |
+| task title, body (text) | `title`, `notes` |
 | importance `high` | `important = true` |
-| status, completedDateTime | `completed_at` |
-| dueDateTime | `due` |
-| reminderDateTime | `reminder_at` |
-| recurrence pattern | RRULE string |
-| checklistItems | `steps` |
-| categories | `categories`, matched by name |
-| file attachments | `attachments` (phase 3) |
+| status `completed`, completedDateTime | `completed_at` |
+| dueDateTime (date in HA's time zone) | `due` |
+| reminderDateTime, isReminderOn | the linked person's `reminders` row |
+| recurrence: daily, weekly (days), absoluteMonthly, absoluteYearly, with interval | RRULE `FREQ=…;INTERVAL=…;BYDAY=…` |
+| checklistItems displayName, isChecked | `steps` title, done |
 
-- **Shared lists:** imported once, by their owner; the importer skips lists shared with you.
-- **Not imported:** My Day, list groups, list themes.
-- **Fallback:** Microsoft's export file, once released.
+- **Not synced:** My Day, list groups, list emoji and colour, categories, attachments, relative monthly/yearly repeats (kept as they are on each side).
 
 ## Roadmap
 
 | Phase | Target | Contents |
 | --- | --- | --- |
-| 1: Replace daily use | Dec 2026 to Mar 2027 | Integration storage, sync and API; lists, tasks, steps, notes; due dates, reminders, repeat; My Day, Important, Planned; sharing with household members; offline outbox, search, sort; import from Microsoft To Do |
-| Gate: switch-over | ~Apr 2027 | All lists imported, 2 weeks of daily use without To Do |
+| 1: Replace daily use | Dec 2026 to Mar 2027 | Integration storage, sync and API; lists, tasks, steps, notes; due dates, reminders, repeat; My Day, Important, Planned; sharing with household members; offline outbox, search, sort; two-way Microsoft To Do sync |
+| Gate: switch-over | ~Apr 2027 | All lists synced, 2 weeks of daily use without To Do; unlink Microsoft |
 | 2: Match To Do | Apr to Jun 2027 | List groups, categories; assign tasks, Assigned to me; shared-activity notifications; My Day suggestions; home screen widget; sidebar panel in HA; settings, colours, local lists |
 | Gate: 30 Jun 2027 | | To Do apps retire; parity reached |
 | 3: Extras | From Jul 2027 | File attachments; promote a step to a task; duplicate a list; print or share a list; photo backgrounds; linked HA lists |
@@ -283,5 +289,5 @@ Import through the Microsoft Graph To Do API (works with personal accounts), onc
 | Android 14+ denies exact alarms by default | Reminders arrive late | Ask for permission; fall back to inexact alarms |
 | Battery saving closes the live connection | Shared changes appear only when the app opens | Background catch-up every 15 minutes; Companion notifications |
 | Backup taken mid-write | Damaged database in the backup | WAL mode plus HA's pre-backup hook to checkpoint |
-| Graph API access ends before import | Manual migration | Import early, in phase 1 |
+| Graph API access ends before switch-over | Lists stop syncing | Sync built in phase 1; Do-able already holds everything |
 | Scope grows past spare time | Not ready by June 2027 | Ship phase 1 first |

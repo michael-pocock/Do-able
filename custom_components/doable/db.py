@@ -1150,6 +1150,24 @@ class Database:
             raise
         return {"list_id": list_id, "members": self.members([list_id]), "rev": self.rev}
 
+    def leave(self, user_id: str, list_id: str) -> dict[str, Any]:
+        """A member removes themselves from a shared list. The owner cannot leave."""
+        self.touched_lists = set()
+        list_id = _uuid(list_id)
+        current = self.get_list(list_id)
+        if current is None or not self.access.is_member(user_id, current["id"]):
+            raise OpError("not_found")
+        if current["owner_id"] == user_id:
+            raise OpError("owner", "the owner deletes the list instead")
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._set_member(user_id, list_id, user_id, ROLE_MEMBER, removed=True)
+            self.conn.execute("COMMIT")
+        except Exception:
+            self.conn.execute("ROLLBACK")
+            raise
+        return {"list_id": list_id, "rev": self.rev}
+
     # -- settings ----------------------------------------------------------
 
     def set_settings(self, user_id: str, values: dict[str, Any]) -> dict[str, Any]:

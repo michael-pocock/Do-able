@@ -7,7 +7,6 @@ import androidx.navigation.compose.rememberNavController
 import com.michaelp.doable.DoableApp
 import com.michaelp.doable.ui.detail.TaskDetailScreen
 import com.michaelp.doable.ui.home.HomeScreen
-import com.michaelp.doable.ui.home.ReorderScreen
 import com.michaelp.doable.ui.share.ShareScreen
 import com.michaelp.doable.ui.tasks.ListKind
 import com.michaelp.doable.ui.tasks.TaskListScreen
@@ -20,10 +19,8 @@ fun DoableNav(app: DoableApp) {
             HomeScreen(
                 app = app,
                 openList = { kind, id -> nav.navigate("list/${kind.name}/${id ?: "-"}") },
-                openReorder = { nav.navigate("reorder") },
             )
         }
-        composable("reorder") { ReorderScreen(app = app, back = { nav.popBackStack() }) }
         composable("list/{kind}/{id}") { entry ->
             val kind = ListKind.valueOf(entry.arguments?.getString("kind") ?: ListKind.LIST.name)
             val id = entry.arguments?.getString("id")?.takeUnless { it == "-" }
@@ -34,6 +31,7 @@ fun DoableNav(app: DoableApp) {
                 back = { nav.popBackStack() },
                 openTask = { nav.navigate("task/$it") },
                 openShare = { nav.navigate("share/$it") },
+                openList = { nav.navigate("list/${ListKind.LIST.name}/$it") { popUpTo("home") } },
             )
         }
         composable("share/{id}") { entry ->
