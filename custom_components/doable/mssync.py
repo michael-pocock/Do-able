@@ -381,6 +381,9 @@ class MsSync:
         list_id = pair["list_id"]
         base_url = f"/me/todo/lists/{pair['remote_id']}/tasks"
         items, delta_link = await self._delta(client, pair)
+        # A delta can list the same task more than once (on later pages after it changed):
+        # the last one is current. Taken twice it would be created twice in Do-able.
+        items = list({i["id"]: i for i in items}.values())
         removed = {i["id"] for i in items if "@removed" in i}
         changed = [i for i in items if "@removed" not in i]
         changed.sort(key=lambda i: i.get("createdDateTime") or "")
@@ -460,8 +463,14 @@ class MsSync:
             if tasks[tid]["sync_rev"] > m["synced_rev"]:
                 await ctx.reconcile(tasks[tid], None, m)
 
-        # New in Do-able.
+        # New in Do-able, except copies an earlier round made by mistake (a task listed twice
+        # in one delta was created twice; only one of them is paired).
+        paired_here = [tasks[tid] for tid in maps if live_here(tid)]
         for t in free:
+            if _sync_copy(t, paired_here, user_id):
+                _LOGGER.info("Removing a task Microsoft To Do sync created twice")
+                rnd.op(t["id"], "delete", "task", t["id"])
+                continue
             await ctx.create_remote(t)
 
         await self._mutate(user_id, rnd)
@@ -506,6 +515,28 @@ class MsSync:
             len(items), len(rnd.ops), len(rnd.failed), deleted, len(rnd.remote_deletes) - deleted,
         )
         return problem
+
+
+def _sync_copy(t: dict[str, Any], paired: list[dict[str, Any]], user_id: str) -> bool:
+    """True when t is an unpaired copy of a paired task that sync created at the same moment."""
+    if t["created_by"] != user_id:
+        return False
+    try:
+        at = datetime.fromisoformat(t["created_at"])
+    except (TypeError, ValueError):
+        return False
+    same = ("title", "notes", "important", "due", "recurrence")
+    for p in paired:
+        if p["id"] == t["id"] or p["created_by"] != user_id:
+            continue
+        if any(p[k] != t[k] for k in same) or (p["completed_at"] is None) != (t["completed_at"] is None):
+            continue
+        try:
+            if abs((datetime.fromisoformat(p["created_at"]) - at).total_seconds()) <= 2:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 class _ListContext:

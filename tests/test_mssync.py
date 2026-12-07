@@ -629,3 +629,60 @@ async def test_unlink_stops_a_running_round(hass, graph, monkeypatch):
     await asyncio.wait_for(sync.async_unlink(user), 5)
     assert await round_task == {"status": "stopped"}
     assert await hass.data[DOMAIN].async_read("ms_account", user) is None
+
+
+async def test_task_listed_twice_in_delta_is_created_once(hass, graph, monkeypatch):
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    aldi = graph.add_list("Aldi")
+    graph.add_task(aldi, "Cottage cheese")
+    graph.add_task(aldi, "Ground beef")
+    real = graph.get_all
+
+    async def twice(url):
+        items, link = await real(url)
+        return items + [dict(i) for i in items if i.get("title") == "Cottage cheese"], link
+
+    monkeypatch.setattr(graph, "get_all", twice)
+    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await link(hass, user)
+    await round_(hass, user)
+    await round_(hass, user)
+    list_id = (await lists_by_name(hass, user))["Aldi"]
+    tasks = await hass.data[DOMAIN].async_read("list_tasks", list_id)
+    assert sorted(t["title"] for t in tasks) == ["Cottage cheese", "Ground beef"]
+    assert graph.titles(aldi) == ["Cottage cheese", "Ground beef"]
+
+
+async def test_copies_made_by_the_old_sync_are_removed(hass, graph):
+    import sqlite3
+
+    import custom_components.doable as integration
+
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    aldi = graph.add_list("Aldi")
+    graph.add_task(aldi, "Vegetable soup")
+    graph.add_task(aldi, "Milk")
+    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await link(hass, user)
+    await round_(hass, user)
+    list_id = (await lists_by_name(hass, user))["Aldi"]
+    soup = (await local_tasks(hass, user, list_id))["Vegetable soup"]
+
+    # What the old sync left: an unpaired copy made at the same moment. And a "Milk" the
+    # person added an hour later, which is theirs and goes to To Do.
+    copy_id, milk_id = new_id(), new_id()
+    await write(hass, user, op("create", "task", copy_id, {"list_id": list_id, "title": "Vegetable soup"}),
+                op("create", "task", milk_id, {"list_id": list_id, "title": "Milk"}))
+    conn = sqlite3.connect(integration.DB_FILENAME)
+    conn.execute("UPDATE tasks SET created_at = ? WHERE id = ?", (soup["created_at"], copy_id))
+    conn.execute("UPDATE tasks SET created_at = '2030-01-01T00:00:00+00:00' WHERE id = ?", (milk_id,))
+    conn.commit()
+    conn.close()
+
+    await round_(hass, user)
+    tasks = await hass.data[DOMAIN].async_read("list_tasks", list_id)
+    assert sorted(t["title"] for t in tasks) == ["Milk", "Milk", "Vegetable soup"]
+    assert copy_id not in {t["id"] for t in tasks}
+    assert graph.titles(aldi) == ["Milk", "Milk", "Vegetable soup"]
