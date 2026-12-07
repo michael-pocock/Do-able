@@ -183,6 +183,18 @@ class SyncEngine(
         db.withTransaction { removeList(listId) }
     }
 
+    /** My lists on both sides and whether each syncs with To Do. Needs a connection. */
+    suspend fun msLists(): List<MsList> = MsList.parse(microsoft("lists"))
+
+    /** Switches syncing of one list on or off (a Do-able list, or a list only in To Do). */
+    suspend fun setMsListSync(list: MsList, enabled: Boolean) {
+        val args = buildMap<String, JsonElement> {
+            if (list.listId != null) put("list_id", JsonPrimitive(list.listId)) else put("remote_id", JsonPrimitive(list.remoteId))
+            put("enabled", JsonPrimitive(enabled))
+        }
+        microsoft("list_sync", args)
+    }
+
     /** A list's recycle bin, newest first. Needs a connection. */
     suspend fun deletedTasks(listId: String): List<DeletedTask> {
         ensureConnected()
