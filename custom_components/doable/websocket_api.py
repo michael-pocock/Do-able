@@ -40,6 +40,8 @@ def async_register(hass: HomeAssistant) -> None:
         ws_ms_link,
         ws_ms_unlink,
         ws_ms_pause,
+        ws_ms_lists,
+        ws_ms_list_sync,
         ws_ms_sync,
         ws_users,
         ws_settings,
@@ -285,6 +287,40 @@ async def ws_ms_pause(hass, connection, msg) -> None:
         connection.send_error(msg["id"], "not_linked", "Microsoft To Do is not linked")
         return
     connection.send_result(msg["id"], {"paused": msg["paused"]})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "doable/ms/lists"})
+@websocket_api.async_response
+async def ws_ms_lists(hass, connection, msg) -> None:
+    """The caller's own lists on both sides and whether each syncs with To Do."""
+    user_id = _user_id(connection)
+    sync = _ms(hass)
+    if sync is None:
+        connection.send_result(msg["id"], {"lists": []})
+        return
+    connection.send_result(msg["id"], {"lists": await sync.async_lists(user_id)})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "doable/ms/list_sync",
+        vol.Exclusive("list_id", "list"): str,
+        vol.Exclusive("remote_id", "list"): str,
+        vol.Required("enabled"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_ms_list_sync(hass, connection, msg) -> None:
+    """Switch syncing of one of the caller's own lists (a Do-able list or a To Do list) on or off."""
+    user_id = _user_id(connection)
+    sync = _ms(hass)
+    list_id, remote_id = msg.get("list_id"), msg.get("remote_id")
+    if sync is None or (list_id is None and remote_id is None) or not await sync.async_set_list_sync(
+        user_id, list_id, remote_id, msg["enabled"]
+    ):
+        connection.send_error(msg["id"], "not_found", "No such list of yours")
+        return
+    connection.send_result(msg["id"], {"enabled": msg["enabled"]})
 
 
 @websocket_api.websocket_command({vol.Required("type"): "doable/ms/sync"})

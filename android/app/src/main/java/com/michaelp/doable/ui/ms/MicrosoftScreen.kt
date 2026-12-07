@@ -1,5 +1,8 @@
 package com.michaelp.doable.ui.ms
 
+import com.michaelp.doable.sync.MsList
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.Switch
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -106,11 +109,26 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
     var refreshes by remember { mutableIntStateOf(0) }
     var confirmUnlink by remember { mutableStateOf(false) }
 
+    var lists by remember { mutableStateOf<List<MsList>>(emptyList()) }
+
     suspend fun load() {
         status = runCatching { MsStatus.parse(sync.microsoft("status")) }
             .onFailure { error = "Connect to Home Assistant to see Microsoft To Do sync." }
             .onSuccess { error = null }
             .getOrNull() ?: status
+        if (status?.linked == true) runCatching { sync.msLists() }.onSuccess { lists = it }
+    }
+
+    fun switchList(list: MsList, enabled: Boolean) {
+        lists = lists.map { if (it == list) it.copy(synced = enabled) else it }
+        scope.launch {
+            try {
+                sync.setMsListSync(list, enabled)
+            } catch (e: Exception) {
+                error = "Couldn't change “${list.name}”. Connect to Home Assistant and try again."
+            }
+            load()
+        }
     }
 
     fun run(command: String, args: Map<String, JsonElement> = emptyMap(), after: (JsonObject) -> Unit = {}) {
@@ -202,6 +220,23 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
                         }
                     }
                     TextButton(onClick = { confirmUnlink = true }, enabled = !busy) { Text("Unlink", color = MaterialTheme.colorScheme.error) }
+                    if (lists.isNotEmpty()) {
+                        Text("Lists", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Switch a list off to keep it in Do-able only. Nothing is deleted: both apps keep the list " +
+                                "and its tasks, and switching it on again matches tasks by title.",
+                            color = DoableColors.Muted,
+                        )
+                        lists.forEach { l ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text((l.icon?.let { "$it " } ?: "") + l.name)
+                                    l.where?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = DoableColors.Muted) }
+                                }
+                                Switch(checked = l.synced, onCheckedChange = { switchList(l, it) }, enabled = !s.paused)
+                            }
+                        }
+                    }
                 }
             }
         }

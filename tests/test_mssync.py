@@ -196,6 +196,8 @@ async def test_first_round_pairs_and_copies_both_ways(hass, graph):
                 op("create", "step", new_id(), {"task_id": bread, "title": "Wholemeal"}))
 
     await link(hass, user)
+    # A list only in Do-able goes to To Do once switched on; "shopping" pairs by name anyway.
+    await hass.data[DOMAIN].async_read("ms_set_choices", user, [("local", groceries, True)])
     await round_(hass, user)
 
     names = await lists_by_name(hass, user)
@@ -542,7 +544,11 @@ async def test_list_icons_follow_to_do(hass, graph):
     assert (await lists_full(hass, user))["Amish store"]["icon"] == "🐎"
 
     # A new list in Do-able goes to To Do with its icon.
-    await write(hass, user, op("create", "list", new_id(), {"name": "Pets", "icon": "🐶"}))
+    pets = new_id()
+    await write(hass, user, op("create", "list", pets, {"name": "Pets", "icon": "🐶"}))
+    await round_(hass, user)
+    assert not any(lst["displayName"] == "🐶Pets" for lst in graph.lists.values())  # native until switched on
+    await hass.data[DOMAIN].async_read("ms_set_choices", user, [("local", pets, True)])
     await round_(hass, user)
     assert any(lst["displayName"] == "🐶Pets" for lst in graph.lists.values())
 
@@ -733,3 +739,79 @@ async def test_pause_and_resume(hass, graph, make_client):  # noqa: F811
     assert (await anna.ok("doable/ms/pause", paused=False)) == {"paused": False}
     await hass.async_block_till_done(wait_background_tasks=True)
     assert "Bread" in await local_tasks(hass, anna.user.id, inbox)
+
+
+async def test_choose_which_lists_sync(hass, graph, make_client):  # noqa: F811
+    anna = await make_client("Anna")
+    eve = await make_client("Eve")
+    user = anna.user.id
+    graph.add_list("Tasks", wellknown="defaultList")
+    aldi = graph.add_list("🛒Aldi")
+    graph.add_task(aldi, "Milk")
+    walmart = graph.add_list("Walmart")
+    await anna.ok("doable/bootstrap")
+    notes = new_id()
+    await write(hass, user, op("create", "list", notes, {"name": "Notes"}))
+    await link(hass, user)
+    await round_(hass, user)
+
+    lists = {e["name"]: e for e in (await anna.ok("doable/ms/lists"))["lists"]}
+    assert lists["Tasks"]["inbox"] and lists["Tasks"]["synced"]
+    assert lists["Aldi"]["synced"] and lists["Aldi"]["icon"] == "🛒" and lists["Aldi"]["remote_id"] == aldi
+    assert lists["Notes"]["synced"] is False and lists["Notes"]["remote_id"] is None
+    assert "Notes" not in {lst["displayName"] for lst in graph.lists.values()}
+
+    # Someone else can't see or switch Anna's lists.
+    assert (await eve.ok("doable/ms/lists"))["lists"] == []
+    for args in ({"list_id": lists["Aldi"]["list_id"]}, {"remote_id": aldi}):
+        msg = await eve.call("doable/ms/list_sync", enabled=False, **args)
+        assert msg["error"]["code"] == "not_found"
+
+    # Stop syncing Aldi: both sides keep it and its tasks; changes no longer flow.
+    aldi_id = lists["Aldi"]["list_id"]
+    await anna.ok("doable/ms/list_sync", list_id=aldi_id, enabled=False)
+    milk = (await local_tasks(hass, user, aldi_id))["Milk"]
+    await write(hass, user, {**op("update", "task", milk["id"], {"important": True}), "base": {"important": False}})
+    graph.add_task(aldi, "Bread")
+    await round_(hass, user)
+    assert sorted(await local_tasks(hass, user, aldi_id)) == ["Milk"]
+    assert graph.find("Milk")[1]["importance"] == "normal"
+    assert graph.titles(aldi) == ["Bread", "Milk"]
+    assert not (await hass.data[DOMAIN].async_read("ms_list_state", user, aldi_id))["maps"]
+    lists = {e["name"]: e for e in (await anna.ok("doable/ms/lists"))["lists"]}
+    assert lists["Aldi"]["synced"] is False
+
+    # A To Do list switched off is not brought in; switched on, it is.
+    graph.lists[walmart]["displayName"] = "Walmart"
+    await anna.ok("doable/ms/list_sync", remote_id=walmart, enabled=False)
+    walmart_id = (await lists_by_name(hass, user))["Walmart"]
+    # (Walmart was paired; switching it off unpairs it and keeps the Do-able copy.)
+    assert walmart_id
+    await anna.ok("doable/ms/list_sync", list_id=notes, enabled=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "Notes" in {lst["displayName"] for lst in graph.lists.values()}
+
+    # Switching Aldi back on pairs the two again by name, without copying lists or tasks.
+    await anna.ok("doable/ms/list_sync", list_id=aldi_id, enabled=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert list(await lists_by_name(hass, user)).count("Aldi") == 1
+    assert [lst["displayName"] for lst in graph.lists.values()].count("🛒Aldi") == 1
+    assert sorted(await local_tasks(hass, user, aldi_id)) == ["Bread", "Milk"]
+    assert graph.titles(aldi) == ["Bread", "Milk"]
+
+
+async def test_to_do_list_switched_off_is_not_brought_in(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    costco = graph.add_list("Costco")
+    graph.add_task(costco, "Tyres")
+    await link(hass, user)
+    await hass.data[DOMAIN].async_read("ms_set_choices", user, [("remote", costco, False)])
+    await round_(hass, user)
+    assert "Costco" not in await lists_by_name(hass, user)
+    entry = next(e for e in await hass.data[MS_SYNC].async_lists(user) if e["remote_id"] == costco)
+    assert entry["synced"] is False and entry["list_id"] is None
+    await hass.data[MS_SYNC].async_set_list_sync(user, None, costco, True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    costco_id = (await lists_by_name(hass, user))["Costco"]
+    assert list(await local_tasks(hass, user, costco_id)) == ["Tyres"]

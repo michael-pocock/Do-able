@@ -186,6 +186,78 @@ class MsSync:
             self.hass.async_create_background_task(self.async_sync_user(user_id), "doable microsoft sync")
         return True
 
+    async def async_lists(self, user_id: str) -> list[dict[str, Any]]:
+        """The person's lists on both sides and whether each syncs, for the list switches."""
+        choices = await self.store.async_read("ms_choices", user_id)
+        local = {
+            lst["id"]: lst
+            for lst in await self.store.async_read("ms_owned_lists", user_id)
+            if not lst["deleted"]
+        }
+        remote = {r["remote_id"]: r for r in await self.store.async_read("ms_remote_lists", user_id)}
+        pairs = await self.store.async_read("ms_list_maps", user_id)
+        out: list[dict[str, Any]] = []
+        for p in pairs:
+            lst = local.get(p["list_id"])
+            if lst is None:
+                continue
+            out.append(_list_entry(lst, p["remote_id"], True))
+        paired_local = {p["list_id"] for p in pairs}
+        paired_remote = {p["remote_id"] for p in pairs}
+        for lst in local.values():
+            if lst["id"] not in paired_local:
+                out.append(_list_entry(lst, None, bool(choices.get(("local", lst["id"])))))
+        for r in remote.values():
+            if r["remote_id"] not in paired_remote:
+                icon, name = msgraph.split_list_name(r["name"])
+                out.append({
+                    "list_id": None, "remote_id": r["remote_id"], "name": name, "icon": icon,
+                    "inbox": r["wellknown"] == "defaultList",
+                    "synced": choices.get(("remote", r["remote_id"])) is not False,
+                })
+        out.sort(key=lambda e: (not e["inbox"], e["name"].casefold()))
+        return out
+
+    async def async_set_list_sync(
+        self, user_id: str, list_id: str | None, remote_id: str | None, enabled: bool
+    ) -> bool:
+        """Switch one list's sync on or off. False when the list is not the person's to choose.
+
+        Switching off only unpairs: both sides keep the list and its tasks.
+        """
+        local = {lst["id"]: lst for lst in await self.store.async_read("ms_owned_lists", user_id) if not lst["deleted"]}
+        remote = {r["remote_id"]: r for r in await self.store.async_read("ms_remote_lists", user_id)}
+        if (list_id is not None and list_id not in local) or (remote_id is not None and remote_id not in remote):
+            return False
+        pairs = await self.store.async_read("ms_list_maps", user_id)
+        pair = next((p for p in pairs if p["list_id"] == list_id or p["remote_id"] == remote_id), None)
+        if pair is not None:
+            list_id, remote_id = pair["list_id"], pair["remote_id"]
+        # A list of the same name on the other side follows the switch, so that switching one
+        # side on doesn't leave its twin off (or bring in a copy).
+        if pair is None and list_id is not None and remote_id is None:
+            name = msgraph.norm_list_name(msgraph.list_display_name(local[list_id]["icon"], local[list_id]["name"]))
+            remote_id = next((rid for rid, r in remote.items() if msgraph.norm_list_name(r["name"]).casefold() == name.casefold()), None)
+        if pair is None and remote_id is not None and list_id is None:
+            plain = msgraph.split_list_name(remote[remote_id]["name"])[1].casefold()
+            list_id = next((lid for lid, lst in local.items() if lst["name"].casefold() == plain), None)
+
+        running = self._rounds.get(user_id)
+        if running is not None:
+            running.cancel()  # the change must not race a round that read the old pairing
+        async with self._lock(user_id):
+            choices = []
+            if list_id is not None:
+                choices.append(("local", list_id, enabled))
+            if remote_id is not None:
+                choices.append(("remote", remote_id, enabled))
+            await self.store.async_read("ms_set_choices", user_id, choices)
+            if not enabled and pair is not None:
+                await self.store.async_read("ms_drop_list_map", user_id, pair["list_id"])
+        if enabled:
+            self.hass.async_create_background_task(self.async_sync_user(user_id), "doable microsoft sync")
+        return True
+
     async def async_unlink(self, user_id: str) -> None:
         pending = self._pending.pop(user_id, None)
         if pending and pending.get("task"):
@@ -293,6 +365,8 @@ class MsSync:
             for r in remote_lists
             if r.get("isOwner", True) and r.get("wellknownListName") not in ("flaggedEmails",)
         }
+        await self.store.async_read("ms_save_remote_lists", user_id, list(remote.values()))
+        choices = await self.store.async_read("ms_choices", user_id)
         inbox_id = await self.store.async_write("ensure_inbox", user_id)
         local = {lst["id"]: lst for lst in await self.store.async_read("ms_owned_lists", user_id)}
         pairs = await self.store.async_read("ms_list_maps", user_id)
@@ -344,15 +418,18 @@ class MsSync:
                     "ms_save_list_map", user_id, pair["list_id"], pair["remote_id"], name, pair["delta_link"]
                 )
 
+        # Lists switched off on either side stay out. A Do-able list without a choice pairs with a
+        # To Do list of the same name, but is only created in To Do once it is switched on.
         free_local = [
             lst for lst in local.values()
             if lst["id"] not in paired_local and not lst["deleted"] and lst["inbox_of"] is None
+            and choices.get(("local", lst["id"])) is not False
         ]
         for r in remote.values():
-            if r["id"] in paired_remote:
+            if r["id"] in paired_remote or choices.get(("remote", r["id"])) is False:
                 continue
             if r.get("wellknownListName") == "defaultList":
-                if inbox_id in paired_local:
+                if inbox_id in paired_local or choices.get(("local", inbox_id)) is False:
                     continue
                 new_pairs.append((inbox_id, r["id"], r["displayName"]))
                 paired_local.add(inbox_id)
@@ -371,6 +448,8 @@ class MsSync:
             new_pairs.append((list_id, r["id"], msgraph.list_display_name(icon, plain)))
 
         for lst in free_local:
+            if not choices.get(("local", lst["id"])):
+                continue  # native until switched on
             created = await client.request("POST", "/me/todo/lists", {"displayName": display(lst)})
             new_pairs.append((lst["id"], created["id"], display(lst)))
 
@@ -535,6 +614,13 @@ class MsSync:
             len(items), len(rnd.ops), len(rnd.failed), deleted, len(rnd.remote_deletes) - deleted,
         )
         return problem
+
+
+def _list_entry(lst: dict[str, Any], remote_id: str | None, synced: bool) -> dict[str, Any]:
+    return {
+        "list_id": lst["id"], "remote_id": remote_id, "name": lst["name"], "icon": lst["icon"],
+        "inbox": lst["inbox_of"] is not None, "synced": synced,
+    }
 
 
 def _sync_copy(t: dict[str, Any], paired: list[dict[str, Any]], user_id: str) -> bool:

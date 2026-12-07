@@ -17,7 +17,7 @@ import uuid
 
 from . import recurrence
 from .access import Access
-from .db_ms import MS_SCHEMA, MsTables
+from .db_ms import MS_CHOICES_SCHEMA, MS_SCHEMA, MsTables
 from .const import (
     ID_NAMESPACE,
     MAX_BIN_TASKS,
@@ -32,7 +32,7 @@ from .positions import position_after
 # Sort keys grow when tasks are inserted between others; see positions.py.
 MAX_POSITION = 255
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 MIGRATIONS: dict[int, str] = {
     1: """
@@ -155,6 +155,8 @@ MIGRATIONS: dict[int, str] = {
     3: MS_SCHEMA,
     # A person can pause Microsoft To Do sync and keep their pairings.
     4: "ALTER TABLE ms_accounts ADD COLUMN paused INTEGER NOT NULL DEFAULT 0",
+    # Which lists sync with Microsoft To Do.
+    5: MS_CHOICES_SCHEMA,
 }
 
 

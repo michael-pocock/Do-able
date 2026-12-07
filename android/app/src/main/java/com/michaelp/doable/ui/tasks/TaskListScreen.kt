@@ -1,5 +1,8 @@
 package com.michaelp.doable.ui.tasks
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.michaelp.doable.sync.MsList
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.foundation.combinedClickable
@@ -178,6 +181,32 @@ fun TaskListScreen(
             app.launchIo { repo.moveTaskTo(order.mapNotNull { id -> byId[id]?.let { id to it.position } }, key as String) }
         }
     }
+    // Whether this list syncs with Microsoft To Do (known only when linked and connected).
+    var msList by remember(listId) { mutableStateOf<MsList?>(null) }
+    var confirmStopSync by remember { mutableStateOf(false) }
+    LaunchedEffect(listId, isOwner) {
+        if (kind == ListKind.LIST && listId != null && isOwner) {
+            msList = withContext(Dispatchers.IO) {
+                runCatching { app.container.sync.msLists().firstOrNull { it.listId == listId } }.getOrNull()
+            }
+        }
+    }
+    fun setListSync(enabled: Boolean) {
+        val l = msList ?: return
+        msList = l.copy(synced = enabled)
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { runCatching { app.container.sync.setMsListSync(l, enabled) }.isSuccess }
+            snackbar.showSnackbar(
+                when {
+                    !ok -> "Connect to Home Assistant and try again."
+                    enabled -> "This list now syncs with Microsoft To Do."
+                    else -> "This list no longer syncs with Microsoft To Do. Both apps keep it."
+                },
+            )
+            if (!ok) msList = l
+        }
+    }
+
     // Selection: hold a task (without dragging it) to start, then tap tasks to add or remove them.
     var selected by rememberSaveable { mutableStateOf(setOf<String>()) }
     val selectedTasks = tasks.filter { it.id in selected }
@@ -282,6 +311,13 @@ fun TaskListScreen(
                                 }
                                 MenuItem("Send a copy") { menu = false; sendCopy(context, title, tasks) }
                                 MenuItem("Recycle bin") { menu = false; openBin(listId!!) }
+                                msList?.let { l ->
+                                    if (l.synced) {
+                                        MenuItem("Stop syncing with To Do") { menu = false; confirmStopSync = true }
+                                    } else {
+                                        MenuItem("Sync with To Do") { menu = false; setListSync(true) }
+                                    }
+                                }
                                 if (!isInbox) {
                                     MenuItem("Duplicate list") {
                                         menu = false
@@ -472,6 +508,21 @@ fun TaskListScreen(
             },
             confirmButton = {},
             dismissButton = { TextButton(onClick = { pickTarget = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (confirmStopSync) {
+        AlertDialog(
+            onDismissRequest = { confirmStopSync = false },
+            title = { Text("Stop syncing with To Do?") },
+            text = {
+                Text(
+                    "This list stays in Do-able as a list of its own, and Microsoft To Do keeps its copy. " +
+                        "Nothing is deleted; changes just stop going between them.",
+                )
+            },
+            confirmButton = { TextButton(onClick = { confirmStopSync = false; setListSync(false) }) { Text("Stop syncing") } },
+            dismissButton = { TextButton(onClick = { confirmStopSync = false }) { Text("Cancel") } },
         )
     }
 
