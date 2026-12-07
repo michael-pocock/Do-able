@@ -408,3 +408,91 @@ async def test_link_with_device_code(hass, aioclient_mock, make_client):  # noqa
 
 async def _no_round(user_id):
     return {"status": "ok"}
+
+
+async def test_failed_save_never_deletes_in_microsoft(hass, graph, monkeypatch):
+    """A task from To Do that Do-able refuses is not paired, so it is never taken as deleted here."""
+    from custom_components.doable import db as dbmod
+
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    walmart = graph.add_list("Walmart")
+    graph.add_task(walmart, "Bad apple")
+    graph.add_task(walmart, "Bread")
+    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    real_apply = dbmod.Database._apply
+
+    def refuse(self, user_id, op):
+        if op.get("entity") == "task" and (op.get("values") or {}).get("title") == "Bad apple":
+            raise dbmod.OpError("invalid", "refused for the test")
+        return real_apply(self, user_id, op)
+
+    monkeypatch.setattr(dbmod.Database, "_apply", refuse)
+    await link(hass, user)
+    for _ in range(3):
+        result = await hass.data[MS_SYNC].async_sync_user(user)
+        assert result["status"] == "error" and "not saved" in result["error"]
+    assert graph.titles(walmart) == ["Bad apple", "Bread"]
+    assert ("DELETE", ) not in [(m,) for m, _ in graph.writes]
+
+    # Once Do-able accepts it, the next round brings it over, still without deleting anything.
+    monkeypatch.setattr(dbmod.Database, "_apply", real_apply)
+    await round_(hass, user)
+    local = await local_tasks(hass, user, (await lists_by_name(hass, user))["Walmart"])
+    assert sorted(local) == ["Bad apple", "Bread"]
+    assert graph.titles(walmart) == ["Bad apple", "Bread"]
+    assert remote_inbox in graph.lists
+
+
+async def test_pairing_without_local_task_does_not_delete(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    walmart = graph.add_list("Walmart")
+    graph.add_task(walmart, "Milk")
+    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await link(hass, user)
+    await round_(hass, user)
+    list_id = (await lists_by_name(hass, user))["Walmart"]
+    milk = (await local_tasks(hass, user, list_id))["Milk"]
+
+    # A pairing that points at a task that isn't there (the old failure mode).
+    store = hass.data[DOMAIN]
+    eggs = graph.add_task(walmart, "Eggs")
+    graph.versions[eggs] = 1  # older than the stored delta link: read in an earlier round
+    await store.async_read("ms_save_pairs", user, [
+        {"task_id": "00000000-0000-4000-8000-000000000000", "list_id": list_id, "remote_id": eggs,
+         "synced_rev": 0, "snapshot": {}},
+    ], [], [], [])
+    await round_(hass, user)
+    await round_(hass, user)
+    assert graph.titles(walmart) == ["Eggs", "Milk"]
+    assert sorted(await local_tasks(hass, user, list_id)) == ["Eggs", "Milk"]
+    assert milk["id"] == (await local_tasks(hass, user, list_id))["Milk"]["id"]
+
+
+async def test_mass_delete_is_held_back(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    walmart = graph.add_list("Walmart")
+    for n in range(mssync.MAX_REMOTE_DELETES + 1):
+        graph.add_task(walmart, f"Item {n}")
+    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await link(hass, user)
+    await round_(hass, user)
+    list_id = (await lists_by_name(hass, user))["Walmart"]
+    local = await local_tasks(hass, user, list_id)
+    await write(hass, user, *[op("delete", "task", t["id"]) for t in local.values()])
+
+    result = await hass.data[MS_SYNC].async_sync_user(user)
+    assert result["status"] == "error" and "held back" in result["error"]
+    assert len(graph.tasks[walmart]) == mssync.MAX_REMOTE_DELETES + 1
+
+    # A handful of deletes still goes through.
+    graph2 = graph.add_list("Aldi")
+    for n in range(3):
+        graph.add_task(graph2, f"Thing {n}")
+    await hass.data[MS_SYNC].async_sync_user(user)
+    aldi = await local_tasks(hass, user, (await lists_by_name(hass, user))["Aldi"])
+    await write(hass, user, *[op("delete", "task", t["id"]) for t in aldi.values()])
+    await hass.data[MS_SYNC].async_sync_user(user)
+    assert graph.tasks[graph2] == {}

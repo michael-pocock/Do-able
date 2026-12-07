@@ -252,6 +252,7 @@ Two-way sync through the Microsoft Graph To Do API (works with personal accounts
 - **How:** HA runs a sync round per linked person every 5 minutes and about 20 seconds after a change in one of their synced lists. Each round reads the lists, then each list's task delta (`/tasks/delta`, delta links saved), and pushes local changes since the last round. Changes from Microsoft are applied as that person's ops, so phones see them like any other edit.
 - **Conflicts:** three-way per field against the values both sides agreed at the last round. A field changed on one side takes that side; changed on both, Do-able's value wins, except that done wins over not done.
 - **Deletes:** deleted tasks and steps are deleted on the other side. Deleting a whole list is not passed on: the pair is unlinked and the other side keeps its copy.
+- **Delete safety:** a task is deleted in To Do only when its row in Do-able exists and is deleted or moved to another list. A task from To Do is paired only once Do-able has saved it; if saving fails, the round keeps its delta link so the same changes are read again, and the status shows the problem. A pairing without a task in Do-able is dropped and the list read again in full, never deleted in To Do. More than 20 deletes in To Do for one list in one round are held back and shown as an error. Each list round is logged at info level.
 - **Moves:** a task moved to another synced list is deleted and recreated on the other side (Microsoft gives it a new id).
 
 | To Do (Graph) | Ours |
