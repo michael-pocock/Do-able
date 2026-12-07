@@ -10,7 +10,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.event import async_track_time_interval
 
 from . import websocket_api
-from .const import DB_FILENAME, DOMAIN
+from .const import CONF_MS_CLIENT_ID, CONF_MS_TENANT, DB_FILENAME, DOMAIN, MS_SYNC
+from .mssync import MsSync
 from .store import DoableStore
 
 PLATFORMS = [Platform.TODO]
@@ -35,8 +36,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: DoableConfigEntry) -> bo
     entry.async_on_unload(async_track_time_interval(hass, prune, timedelta(days=1)))
     hass.async_create_background_task(prune(), "doable prune")
 
+    sync = MsSync(hass, store, entry.options.get(CONF_MS_CLIENT_ID, ""), entry.options.get(CONF_MS_TENANT, ""))
+    hass.data[MS_SYNC] = sync
+    sync.async_start()
+    entry.async_on_unload(sync.async_stop)
+    entry.async_on_unload(entry.add_update_listener(_options_updated))
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def _options_updated(hass: HomeAssistant, entry: DoableConfigEntry) -> None:
+    """A new Microsoft app ID takes effect after a reload."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: DoableConfigEntry) -> bool:
@@ -45,4 +57,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: DoableConfigEntry) -> b
     if unloaded:
         await entry.runtime_data.async_close()
         hass.data.pop(DOMAIN, None)
+        hass.data.pop(MS_SYNC, None)
     return unloaded

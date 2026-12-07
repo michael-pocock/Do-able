@@ -22,3 +22,10 @@ MAX_SETTING_BYTES = 2048
 
 ROLE_OWNER = "owner"
 ROLE_MEMBER = "member"
+
+# Options: the Microsoft Entra app used for Microsoft To Do sync.
+CONF_MS_CLIENT_ID = "ms_client_id"
+CONF_MS_TENANT = "ms_tenant"
+
+# hass.data key of the Microsoft To Do sync manager.
+MS_SYNC = f"{DOMAIN}_ms_sync"

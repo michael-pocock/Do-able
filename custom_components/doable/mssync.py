@@ -1,0 +1,600 @@
+"""Two-way sync with Microsoft To Do, one round per linked person.
+
+Microsoft's changes are applied as the person's own ops (through `mutate`), so phones
+and the central membership check see them like any other edit. Pairings and the values
+both sides agreed at the last round live in the ms_* tables (db_ms.py).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+import logging
+import time
+from typing import Any
+import uuid
+from zoneinfo import ZoneInfo
+
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
+
+from . import msgraph
+from .msgraph import KEEP, STEP_FIELDS, TASK_FIELDS, AuthError, GraphClient, GraphError
+from .store import DoableStore
+
+_LOGGER = logging.getLogger(__name__)
+
+SYNC_INTERVAL = timedelta(minutes=5)
+DEBOUNCE_SECONDS = 20
+MAX_OPS = 400
+
+DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def position_after(last: str | None) -> str:
+    """Same keys as the app's Positions.after: sorts after `last`, never ends in '0'."""
+    lo = last or ""
+    out = []
+    i = 0
+    while True:
+        a = DIGITS.index(lo[i]) if i < len(lo) else 0
+        if 62 - a > 1:
+            out.append(DIGITS[(a + 62) // 2])
+            return "".join(out)
+        out.append(DIGITS[a])
+        i += 1
+
+
+def _now() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+class _Round:
+    """Collects the local ops of one list so they go to the database in a few batches."""
+
+    def __init__(self) -> None:
+        self.ops: list[dict[str, Any]] = []
+        self.owners: list[str] = []  # the task each op belongs to
+        self.revs: dict[str, int] = {}
+        self.tasks: list[dict[str, Any]] = []  # pairings to store after the ops
+        self.steps: list[dict[str, Any]] = []
+        self.drop_tasks: list[str] = []
+        self.drop_steps: list[str] = []
+
+    def op(self, task_id: str, op: str, entity: str, obj_id: str, values=None, base=None) -> None:
+        self.ops.append({"op": op, "entity": entity, "id": obj_id, "values": values or {}, "base": base or {}})
+        self.owners.append(task_id)
+
+
+class MsSync:
+    """Links accounts, runs rounds on a timer and after local changes."""
+
+    def __init__(self, hass: HomeAssistant, store: DoableStore, client_id: str, tenant: str) -> None:
+        self.hass = hass
+        self.store = store
+        self.client_id = client_id
+        self.tenant = tenant or "consumers"
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._pending: dict[str, dict[str, Any]] = {}
+        self._unsubs: list[Callable[[], None]] = []
+        self._debounce: Callable[[], None] | None = None
+        self._syncing = False
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.client_id)
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.hass.config.time_zone or "UTC")
+
+    # -- lifecycle -----------------------------------------------------------
+
+    @callback
+    def async_start(self) -> None:
+        if not self.configured:
+            return
+        self._unsubs.append(async_track_time_interval(self.hass, self._tick, SYNC_INTERVAL))
+        self._unsubs.append(self.store.async_add_subscriber(self._changed))
+        self.hass.async_create_background_task(self.async_sync_all(), "doable microsoft sync")
+
+    @callback
+    def async_stop(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        if self._debounce:
+            self._debounce()
+            self._debounce = None
+        for pending in self._pending.values():
+            if pending.get("task"):
+                pending["task"].cancel()
+        self._pending.clear()
+
+    async def _tick(self, _now=None) -> None:
+        await self.async_sync_all()
+
+    @callback
+    def _changed(self) -> None:
+        if self._syncing:
+            return  # our own writes; the next timer round picks up anything else
+        if self._debounce:
+            self._debounce()
+
+        @callback
+        def fire(_now) -> None:
+            self._debounce = None
+            self.hass.async_create_background_task(self.async_sync_all(), "doable microsoft sync")
+
+        self._debounce = async_call_later(self.hass, DEBOUNCE_SECONDS, fire)
+
+    # -- linking ---------------------------------------------------------------
+
+    async def async_status(self, user_id: str) -> dict[str, Any]:
+        account = await self.store.async_read("ms_account", user_id)
+        pending = self._pending.get(user_id)
+        out: dict[str, Any] = {"configured": self.configured, "linked": account is not None}
+        if self._lock(user_id).locked():
+            out["syncing"] = True
+        if account:
+            out.update(account=account["account"], last_sync=account["last_sync"], last_error=account["last_error"])
+        if pending and pending.get("user_code"):
+            out["pending"] = {
+                "user_code": pending["user_code"],
+                "verification_uri": pending["verification_uri"],
+                "expires_at": pending["expires_at"],
+                "error": pending.get("error"),
+            }
+        return out
+
+    async def async_link_start(self, user_id: str) -> dict[str, Any]:
+        """Get a device code; HA keeps polling Microsoft until the person has signed in."""
+        old = self._pending.pop(user_id, None)
+        if old and old.get("task"):
+            old["task"].cancel()
+        session = async_get_clientsession(self.hass)
+        device = await msgraph.start_device_code(session, self.tenant, self.client_id)
+        expires = datetime.now(UTC) + timedelta(seconds=int(device.get("expires_in", 900)))
+        pending: dict[str, Any] = {
+            "user_code": device["user_code"],
+            "verification_uri": device.get("verification_uri", "https://microsoft.com/devicelogin"),
+            "expires_at": expires.replace(microsecond=0).isoformat(),
+        }
+
+        async def wait() -> None:
+            try:
+                token = await msgraph.poll_device_code(session, self.tenant, self.client_id, device)
+            except (GraphError, OSError, TimeoutError) as err:
+                pending["error"] = getattr(err, "code", "failed")
+                return
+            await self.store.async_read("ms_link", user_id, token["refresh_token"], msgraph.account_name(token))
+            self._pending.pop(user_id, None)
+            await self.async_sync_user(user_id)
+
+        pending["task"] = self.hass.async_create_background_task(wait(), "doable microsoft link")
+        self._pending[user_id] = pending
+        return {k: pending[k] for k in ("user_code", "verification_uri", "expires_at")}
+
+    async def async_unlink(self, user_id: str) -> None:
+        pending = self._pending.pop(user_id, None)
+        if pending and pending.get("task"):
+            pending["task"].cancel()
+        async with self._lock(user_id):
+            await self.store.async_read("ms_unlink", user_id)
+
+    # -- rounds ------------------------------------------------------------------
+
+    def _lock(self, user_id: str) -> asyncio.Lock:
+        return self._locks.setdefault(user_id, asyncio.Lock())
+
+    async def async_sync_all(self) -> None:
+        if not self.configured:
+            return
+        for user_id in await self.store.async_read("ms_linked_users"):
+            await self.async_sync_user(user_id)
+
+    async def async_sync_user(self, user_id: str) -> dict[str, Any]:
+        """One round for one person. Never raises: the error is kept for the status."""
+        lock = self._lock(user_id)
+        if lock.locked():
+            return {"status": "busy"}
+        async with lock:
+            account = await self.store.async_read("ms_account", user_id)
+            if account is None:
+                return {"status": "not_linked"}
+            started = time.monotonic()
+            self._syncing = True
+            try:
+                session = async_get_clientsession(self.hass)
+                token = await msgraph.refresh(session, self.tenant, self.client_id, account["refresh_token"])
+                if token.get("refresh_token") and token["refresh_token"] != account["refresh_token"]:
+                    await self.store.async_read("ms_set_token", user_id, token["refresh_token"])
+                client = GraphClient(session, token["access_token"], str(self.tz))
+                await self._sync_lists(user_id, client)
+                for pair in await self.store.async_read("ms_list_maps", user_id):
+                    await self._sync_list(user_id, client, pair)
+            except AuthError as err:
+                _LOGGER.warning("Microsoft sign-in for a Do-able user needs renewing: %s", err)
+                await self.store.async_read("ms_set_status", user_id, None, "sign_in_again")
+                return {"status": "error", "error": "sign_in_again"}
+            except (GraphError, OSError, TimeoutError) as err:
+                _LOGGER.warning("Microsoft To Do sync failed: %s", err)
+                await self.store.async_read("ms_set_status", user_id, None, str(err)[:200])
+                return {"status": "error", "error": str(err)[:200]}
+            finally:
+                self._syncing = False
+            await self.store.async_read("ms_set_status", user_id, _now(), None)
+            _LOGGER.debug("Microsoft To Do round took %.1fs", time.monotonic() - started)
+            return {"status": "ok"}
+
+    async def _mutate(self, user_id: str, rnd: _Round) -> None:
+        """Apply the round's local ops; remember the revision each op produced for its task."""
+        for start in range(0, len(rnd.ops), MAX_OPS):
+            ops = rnd.ops[start : start + MAX_OPS]
+            result = await self.store.async_write("mutate", user_id, str(uuid.uuid4()), ops)
+            for owner, res in zip(rnd.owners[start : start + MAX_OPS], result["results"], strict=False):
+                if res.get("status") == "error":
+                    _LOGGER.debug("Microsoft change not applied: %s", res)
+                rev = res.get("rev")
+                if isinstance(rev, int):
+                    rnd.revs[owner] = max(rnd.revs.get(owner, 0), rev)
+
+    # -- lists ---------------------------------------------------------------------
+
+    async def _sync_lists(self, user_id: str, client: GraphClient) -> None:
+        remote_lists, _ = await client.get_all("/me/todo/lists")
+        remote = {
+            r["id"]: r
+            for r in remote_lists
+            if r.get("isOwner", True) and r.get("wellknownListName") not in ("flaggedEmails",)
+        }
+        inbox_id = await self.store.async_write("ensure_inbox", user_id)
+        local = {lst["id"]: lst for lst in await self.store.async_read("ms_owned_lists", user_id)}
+        pairs = await self.store.async_read("ms_list_maps", user_id)
+        paired_local = {p["list_id"] for p in pairs}
+        paired_remote = {p["remote_id"] for p in pairs}
+        rnd = _Round()
+        new_pairs: list[tuple[str, str, str]] = []
+
+        for pair in pairs:
+            lst = local.get(pair["list_id"])
+            r = remote.get(pair["remote_id"])
+            if r is None or lst is None or lst["deleted"]:
+                # A list deleted on one side is not deleted on the other: unpair it.
+                await self.store.async_read("ms_drop_list_map", user_id, pair["list_id"])
+                continue
+            name = pair["name"]
+            if lst["inbox_of"] is None:
+                merged, to_local, to_remote = msgraph.merge(
+                    ("name",), {"name": pair["name"]}, {"name": lst["name"]}, {"name": r["displayName"]}
+                )
+                name = merged["name"]
+                if to_local:
+                    rnd.op("", "update", "list", lst["id"], {"name": name}, {"name": lst["name"]})
+                if to_remote:
+                    await client.request("PATCH", f"/me/todo/lists/{r['id']}", {"displayName": name})
+            if name != pair["name"]:
+                await self.store.async_read(
+                    "ms_save_list_map", user_id, pair["list_id"], pair["remote_id"], name, pair["delta_link"]
+                )
+
+        free_local = [
+            lst for lst in local.values()
+            if lst["id"] not in paired_local and not lst["deleted"] and lst["inbox_of"] is None
+        ]
+        for r in remote.values():
+            if r["id"] in paired_remote:
+                continue
+            if r.get("wellknownListName") == "defaultList":
+                if inbox_id in paired_local:
+                    continue
+                new_pairs.append((inbox_id, r["id"], r["displayName"]))
+                paired_local.add(inbox_id)
+                continue
+            match = next((lst for lst in free_local if lst["name"].casefold() == r["displayName"].casefold()), None)
+            if match is not None:
+                free_local.remove(match)
+                new_pairs.append((match["id"], r["id"], match["name"]))
+                continue
+            list_id = str(uuid.uuid4())
+            rnd.op("", "create", "list", list_id, {"name": r["displayName"][:200] or "Untitled list"})
+            new_pairs.append((list_id, r["id"], r["displayName"]))
+
+        for lst in free_local:
+            created = await client.request("POST", "/me/todo/lists", {"displayName": lst["name"]})
+            new_pairs.append((lst["id"], created["id"], lst["name"]))
+
+        await self._mutate(user_id, rnd)
+        for list_id, remote_id, name in new_pairs:
+            await self.store.async_read("ms_save_list_map", user_id, list_id, remote_id, name, None)
+
+    # -- tasks -----------------------------------------------------------------------
+
+    async def _delta(self, client: GraphClient, pair: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
+        start = f"/me/todo/lists/{pair['remote_id']}/tasks/delta"
+        if pair["delta_link"]:
+            try:
+                return await client.get_all(pair["delta_link"])
+            except GraphError as err:
+                if err.status not in (400, 404, 410):
+                    raise
+                _LOGGER.debug("Microsoft delta link expired, reading the whole list")
+        try:
+            return await client.get_all(start + "?$expand=checklistItems")
+        except GraphError as err:
+            if err.status != 400:
+                raise
+            return await client.get_all(start)
+
+    async def _sync_list(self, user_id: str, client: GraphClient, pair: dict[str, Any]) -> None:
+        list_id = pair["list_id"]
+        base_url = f"/me/todo/lists/{pair['remote_id']}/tasks"
+        items, delta_link = await self._delta(client, pair)
+        removed = {i["id"] for i in items if "@removed" in i}
+        changed = [i for i in items if "@removed" not in i]
+        changed.sort(key=lambda i: i.get("createdDateTime") or "")
+        state = await self.store.async_read("ms_list_state", user_id, list_id)
+        tasks: dict[str, dict[str, Any]] = state["tasks"]
+        maps: dict[str, dict[str, Any]] = state["maps"]
+        by_remote = {m["remote_id"]: tid for tid, m in maps.items()}
+        rnd = _Round()
+        done: set[str] = set()
+        ctx = _ListContext(self, user_id, client, base_url, list_id, state, rnd)
+
+        def live_here(tid: str) -> bool:
+            t = tasks.get(tid)
+            return t is not None and not t["deleted"] and t["list_id"] == list_id
+
+        # Deleted in Microsoft.
+        for rid in removed:
+            tid = by_remote.get(rid)
+            if tid is None:
+                continue
+            done.add(tid)
+            rnd.drop_tasks.append(tid)
+            if live_here(tid):
+                rnd.op(tid, "delete", "task", tid)
+
+        # Changed in Microsoft, already paired.
+        for r in changed:
+            tid = by_remote.get(r["id"])
+            if tid is None or tid in done:
+                continue
+            done.add(tid)
+            if not live_here(tid):
+                await ctx.delete_remote(r["id"])
+                rnd.drop_tasks.append(tid)
+                continue
+            await ctx.reconcile(tasks[tid], r, maps[tid])
+
+        # New in Microsoft: pair with an unpaired task of the same title, or create one.
+        free = [t for t in tasks.values() if live_here(t["id"]) and t["id"] not in maps and t["id"] not in done]
+        for r in changed:
+            if r["id"] in by_remote:
+                continue
+            fields = msgraph.task_from_remote(r, self.tz)
+            same = [t for t in free if t["title"].strip() == fields["title"] and (t["completed_at"] is not None) == fields["done"]]
+            match = next((t for t in same if t["due"] == fields["due"]), same[0] if same else None)
+            if match is not None:
+                free.remove(match)
+                done.add(match["id"])
+                await ctx.reconcile(match, r, None)
+            else:
+                await ctx.create_local(r, fields)
+
+        # Changed in Do-able only, or deleted or moved away in Do-able.
+        for tid, m in maps.items():
+            if tid in done:
+                continue
+            if not live_here(tid):
+                await ctx.delete_remote(m["remote_id"])
+                rnd.drop_tasks.append(tid)
+                continue
+            if tasks[tid]["sync_rev"] > m["synced_rev"]:
+                await ctx.reconcile(tasks[tid], None, m)
+
+        # New in Do-able.
+        for t in free:
+            await ctx.create_remote(t)
+
+        await self._mutate(user_id, rnd)
+        for p in rnd.tasks:
+            p["synced_rev"] = max(p["synced_rev"], rnd.revs.get(p["task_id"], 0))
+        await self.store.async_read("ms_save_pairs", user_id, rnd.tasks, rnd.steps, rnd.drop_tasks, rnd.drop_steps)
+        await self.store.async_read(
+            "ms_save_list_map", user_id, list_id, pair["remote_id"], pair["name"], delta_link or pair["delta_link"]
+        )
+
+
+class _ListContext:
+    """The work on one list in one round."""
+
+    def __init__(self, sync: MsSync, user_id, client: GraphClient, base_url: str, list_id: str, state, rnd: _Round):
+        self.sync = sync
+        self.user_id = user_id
+        self.client = client
+        self.base_url = base_url
+        self.list_id = list_id
+        self.state = state
+        self.rnd = rnd
+        self.tz = sync.tz
+        positions = [t["position"] for t in state["tasks"].values() if t["position"]]
+        self.last_position = max(positions) if positions else None
+
+    async def delete_remote(self, remote_id: str) -> None:
+        try:
+            await self.client.request("DELETE", f"{self.base_url}/{remote_id}")
+        except GraphError as err:
+            if err.status != 404:
+                raise
+
+    def _local_values(self, t: dict[str, Any], to_local: dict[str, Any], r: dict[str, Any] | None):
+        values: dict[str, Any] = {}
+        base: dict[str, Any] = {}
+        for field, value in to_local.items():
+            if field == "reminder":
+                continue
+            if field == "done":
+                values["completed_at"] = msgraph.completed_at_from_remote(r or {}, self.tz) if value else None
+                base["completed_at"] = t["completed_at"]
+            else:
+                values[field] = value
+                base[field] = bool(t[field]) if field == "important" else t[field]
+        return values, base
+
+    def _remote_body(self, to_remote: dict[str, Any], merged: dict[str, Any]) -> dict[str, Any]:
+        body = msgraph.task_to_remote(to_remote, self.tz, merged.get("due"))
+        if "recurrence" in body and body["recurrence"] and "dueDateTime" not in body:
+            body.update(msgraph.task_to_remote({"due": merged["due"]}, self.tz, merged["due"]))
+        return body
+
+    async def reconcile(self, t: dict[str, Any], r: dict[str, Any] | None, m: dict[str, Any] | None) -> None:
+        """Merge one paired task (r is None when only Do-able changed)."""
+        local = msgraph.task_from_local(t, t["remind_at"])
+        remote = msgraph.task_from_remote(r, self.tz) if r is not None else dict(m["snapshot"])  # type: ignore[index]
+        merged, to_local, to_remote = msgraph.merge(TASK_FIELDS, m["snapshot"] if m else None, local, remote)
+        remote_id = r["id"] if r is not None else m["remote_id"]  # type: ignore[index]
+        if to_remote:
+            await self.client.request("PATCH", f"{self.base_url}/{remote_id}", self._remote_body(to_remote, merged))
+        values, base = self._local_values(t, to_local, r)
+        if values:
+            self.rnd.op(t["id"], "update", "task", t["id"], values, base)
+        if "reminder" in to_local:
+            self._reminder_op(t["id"], to_local["reminder"])
+        items = await self._checklist(r, remote_id)
+        await self._steps(t, remote_id, items)
+        self.rnd.tasks.append(
+            {"task_id": t["id"], "list_id": self.list_id, "remote_id": remote_id, "synced_rev": t["sync_rev"], "snapshot": merged}
+        )
+
+    def _reminder_op(self, task_id: str, at: str | None) -> None:
+        if at:
+            self.rnd.op(task_id, "update", "reminder", task_id, {"remind_at": at})
+        else:
+            self.rnd.op(task_id, "delete", "reminder", task_id)
+
+    async def _checklist(self, r: dict[str, Any] | None, remote_id: str) -> list[dict[str, Any]]:
+        if r is not None and "checklistItems" in r:
+            return r["checklistItems"]
+        items, _ = await self.client.get_all(f"{self.base_url}/{remote_id}/checklistItems")
+        return items
+
+    async def _steps(self, t: dict[str, Any], remote_id: str, items: list[dict[str, Any]]) -> None:
+        steps = {s["id"]: s for s in self.state["steps"].get(t["id"], [])}
+        smaps = {sid: sm for sid, sm in self.state["step_maps"].items() if sm["task_id"] == t["id"]}
+        remote = {i["id"]: i for i in items}
+        paired_remote = {sm["remote_id"] for sm in smaps.values()}
+        url = f"{self.base_url}/{remote_id}/checklistItems"
+        for sid, sm in smaps.items():
+            s = steps.get(sid)
+            i = remote.get(sm["remote_id"])
+            if s is None or s["deleted"]:
+                if i is not None:
+                    try:
+                        await self.client.request("DELETE", f"{url}/{i['id']}")
+                    except GraphError as err:
+                        if err.status != 404:
+                            raise
+                self.rnd.drop_steps.append(sid)
+                continue
+            if i is None:
+                self.rnd.op(t["id"], "delete", "step", sid)
+                self.rnd.drop_steps.append(sid)
+                continue
+            merged, to_local, to_remote = msgraph.merge(
+                STEP_FIELDS, sm["snapshot"], msgraph.step_from_local(s), msgraph.step_from_remote(i)
+            )
+            if to_remote:
+                await self.client.request("PATCH", f"{url}/{i['id']}", msgraph.step_to_remote(to_remote))
+            if to_local:
+                self.rnd.op(t["id"], "update", "step", sid, dict(to_local))
+            self.rnd.steps.append({"step_id": sid, "task_id": t["id"], "remote_id": i["id"], "snapshot": merged})
+
+        free = [s for s in steps.values() if s["id"] not in smaps and not s["deleted"]]
+        last = max((s["position"] for s in steps.values() if s["position"]), default=None)
+        for i in items:
+            if i["id"] in paired_remote:
+                continue
+            fields = msgraph.step_from_remote(i)
+            match = next((s for s in free if s["title"].strip() == fields["title"]), None)
+            if match is not None:
+                free.remove(match)
+                merged, to_local, to_remote = msgraph.merge(STEP_FIELDS, None, msgraph.step_from_local(match), fields)
+                if to_local:
+                    self.rnd.op(t["id"], "update", "step", match["id"], dict(to_local))
+                if to_remote:
+                    await self.client.request("PATCH", f"{url}/{i['id']}", msgraph.step_to_remote(to_remote))
+                self.rnd.steps.append({"step_id": match["id"], "task_id": t["id"], "remote_id": i["id"], "snapshot": merged})
+                continue
+            step_id = str(uuid.uuid4())
+            last = position_after(last)
+            self.rnd.op(t["id"], "create", "step", step_id, {
+                "task_id": t["id"], "title": fields["title"] or "Untitled step", "done": fields["done"], "position": last,
+            })
+            self.rnd.steps.append({"step_id": step_id, "task_id": t["id"], "remote_id": i["id"], "snapshot": fields})
+        for s in free:
+            fields = msgraph.step_from_local(s)
+            created = await self.client.request("POST", url, msgraph.step_to_remote(fields))
+            self.rnd.steps.append({"step_id": s["id"], "task_id": t["id"], "remote_id": created["id"], "snapshot": fields})
+
+    async def create_local(self, r: dict[str, Any], fields: dict[str, Any]) -> None:
+        """A task new in Microsoft becomes a task in Do-able, with its steps and the person's reminder."""
+        task_id = str(uuid.uuid4())
+        self.last_position = position_after(self.last_position)
+        values: dict[str, Any] = {
+            "list_id": self.list_id,
+            "title": fields["title"] or "Untitled task",
+            "position": self.last_position,
+            "important": fields["important"],
+        }
+        snapshot = dict(fields)
+        if fields["notes"] is not KEEP and fields["notes"]:
+            values["notes"] = fields["notes"]
+        if fields["notes"] is KEEP:
+            snapshot["notes"] = ""
+        if fields["due"]:
+            values["due"] = fields["due"]
+        if fields["recurrence"] is not KEEP and fields["recurrence"]:
+            values["recurrence"] = fields["recurrence"]
+        if fields["recurrence"] is KEEP:
+            snapshot["recurrence"] = None
+        if fields["done"]:
+            values["completed_at"] = msgraph.completed_at_from_remote(r, self.tz)
+        self.rnd.op(task_id, "create", "task", task_id, values)
+        if fields["reminder"]:
+            self._reminder_op(task_id, fields["reminder"])
+        items = await self._checklist(r, r["id"])
+        last = None
+        for i in items:
+            step = msgraph.step_from_remote(i)
+            step_id = str(uuid.uuid4())
+            last = position_after(last)
+            self.rnd.op(task_id, "create", "step", step_id, {
+                "task_id": task_id, "title": step["title"] or "Untitled step", "done": step["done"], "position": last,
+            })
+            self.rnd.steps.append({"step_id": step_id, "task_id": task_id, "remote_id": i["id"], "snapshot": step})
+        self.rnd.tasks.append(
+            {"task_id": task_id, "list_id": self.list_id, "remote_id": r["id"], "synced_rev": 0, "snapshot": snapshot}
+        )
+
+    async def create_remote(self, t: dict[str, Any]) -> None:
+        """A task new in Do-able is created in Microsoft, with its steps."""
+        fields = msgraph.task_from_local(t, t["remind_at"])
+        body = msgraph.task_to_remote(fields, self.tz, fields["due"])
+        if body.get("recurrence") is None:
+            body.pop("recurrence", None)
+        if not fields["reminder"]:
+            body.pop("isReminderOn", None)
+        created = await self.client.request("POST", self.base_url, body)
+        url = f"{self.base_url}/{created['id']}/checklistItems"
+        for s in self.state["steps"].get(t["id"], []):
+            if s["deleted"]:
+                continue
+            step = msgraph.step_from_local(s)
+            item = await self.client.request("POST", url, msgraph.step_to_remote(step))
+            self.rnd.steps.append({"step_id": s["id"], "task_id": t["id"], "remote_id": item["id"], "snapshot": step})
+        self.rnd.tasks.append(
+            {"task_id": t["id"], "list_id": self.list_id, "remote_id": created["id"], "synced_rev": t["sync_rev"], "snapshot": fields}
+        )

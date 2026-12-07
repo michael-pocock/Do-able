@@ -9,5 +9,24 @@
     "abort": {
       "single_instance_allowed": "Do-able is already set up."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Microsoft To Do sync",
+        "description": "To let people link their Microsoft To Do, enter the Application (client) ID of your Microsoft Entra app registration. It must allow personal Microsoft accounts, have \"Allow public client flows\" on, and have the delegated permissions Tasks.ReadWrite and offline_access. Leave the ID empty to turn sync off.",
+        "data": {
+          "ms_client_id": "Application (client) ID",
+          "ms_tenant": "Account type"
+        },
+        "data_description": {
+          "ms_tenant": "consumers for personal Microsoft accounts (default), common for personal and work accounts, or your tenant ID."
+        }
+      }
+    },
+    "error": {
+      "invalid_client_id": "That is not an application ID (it looks like 00000000-0000-0000-0000-000000000000).",
+      "invalid_tenant": "Use consumers, common, organizations or a tenant ID."
+    }
   }
 }

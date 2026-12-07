@@ -579,15 +579,17 @@ def test_group_needs_a_name(db):
     assert run(db, ANNA, op("group", "create", new_id(), {"name": "  "}))["error"] == "invalid_value"
 
 
-def test_migrates_schema_1_to_2(tmp_path):
+def test_migrates_schema_1_to_3(tmp_path):
     path = str(tmp_path / "old.db")
     first = Database(path)
     list_id = make_list(first)
-    first.conn.execute("DROP TABLE groups")
+    for table in ("groups", "ms_accounts", "ms_lists", "ms_tasks", "ms_steps"):
+        first.conn.execute(f"DROP TABLE {table}")
     first.conn.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
     first.close()
     second = Database(path)
     assert second.get_list(list_id)["name"] == "Groceries"
-    assert second._meta("schema_version", "0") == "2"  # noqa: SLF001
+    assert second._meta("schema_version", "0") == "3"  # noqa: SLF001
+    assert second.ms_linked_users() == []
     assert run(second, ANNA, op("group", "create", new_id(), {"name": "x"}))["status"] == "applied"
     second.close()

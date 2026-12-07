@@ -1,4 +1,4 @@
-"""Websocket commands: doable/bootstrap, changes, subscribe, mutate, share, leave, users, settings."""
+"""Websocket commands: doable/bootstrap, changes, subscribe, mutate, share, leave, users, settings, ms/*."""
 
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
-from .const import DOMAIN, MAX_OPS_PER_MUTATION
+from .const import DOMAIN, MAX_OPS_PER_MUTATION, MS_SYNC
 from .db import Database, OpError
+from .msgraph import GraphError
 from .store import DoableStore
 
 OP_SCHEMA = vol.Schema(
@@ -34,6 +35,10 @@ def async_register(hass: HomeAssistant) -> None:
         ws_mutate,
         ws_share,
         ws_leave,
+        ws_ms_status,
+        ws_ms_link,
+        ws_ms_unlink,
+        ws_ms_sync,
         ws_users,
         ws_settings,
     ):
@@ -206,3 +211,66 @@ async def ws_settings(hass, connection, msg) -> None:
         _error(connection, msg["id"], err)
         return
     connection.send_result(msg["id"], {"settings": result})
+
+
+# -- Microsoft To Do sync: each person links and unlinks only their own account ------------
+
+
+def _ms(hass: HomeAssistant):
+    return hass.data.get(MS_SYNC)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "doable/ms/status"})
+@websocket_api.async_response
+async def ws_ms_status(hass, connection, msg) -> None:
+    """Whether sync is set up in HA, and the person's own link."""
+    user_id = _user_id(connection)
+    sync = _ms(hass)
+    if sync is None:
+        connection.send_result(msg["id"], {"configured": False, "linked": False})
+        return
+    connection.send_result(msg["id"], await sync.async_status(user_id))
+
+
+@websocket_api.websocket_command({vol.Required("type"): "doable/ms/link"})
+@websocket_api.async_response
+async def ws_ms_link(hass, connection, msg) -> None:
+    """Start linking: returns the code to enter at the verification address."""
+    user_id = _user_id(connection)
+    sync = _ms(hass)
+    if sync is None or not sync.configured:
+        connection.send_error(msg["id"], "not_configured", "Microsoft To Do sync is not set up in Home Assistant")
+        return
+    try:
+        result = await sync.async_link_start(user_id)
+    except GraphError as err:
+        connection.send_error(msg["id"], "microsoft_error", err.code)
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "doable/ms/unlink"})
+@websocket_api.async_response
+async def ws_ms_unlink(hass, connection, msg) -> None:
+    """Forget the person's Microsoft account. Lists stay on both sides."""
+    user_id = _user_id(connection)
+    sync = _ms(hass)
+    if sync is not None:
+        await sync.async_unlink(user_id)
+    connection.send_result(msg["id"], {"linked": False})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "doable/ms/sync"})
+@websocket_api.async_response
+async def ws_ms_sync(hass, connection, msg) -> None:
+    """Start the person's sync round now; doable/ms/status shows when it has finished."""
+    user_id = _user_id(connection)
+    sync = _ms(hass)
+    if sync is None or not sync.configured:
+        connection.send_error(msg["id"], "not_configured", "Microsoft To Do sync is not set up in Home Assistant")
+        return
+    if not (await sync.async_status(user_id))["linked"]:
+        connection.send_result(msg["id"], {"status": "not_linked"})
+        return
+    hass.async_create_background_task(sync.async_sync_user(user_id), "doable microsoft sync")
+    connection.send_result(msg["id"], {"status": "started"})
