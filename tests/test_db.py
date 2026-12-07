@@ -525,3 +525,69 @@ def test_prune_forces_reset(db):
 
 def test_future_rev_forces_reset(db):
     assert db.changes_for(ANNA, 999)["reset"] is True
+
+
+# -- list groups --------------------------------------------------------------
+
+
+def test_groups_are_per_user(db):
+    group = new_id()
+    since = db.rev
+    assert run(db, ANNA, op("group", "create", group, {"name": "Shopping", "position": "a0"}))["status"] == "applied"
+    assert [g["name"] for g in db.bootstrap(ANNA)["groups"]] == ["Shopping"]
+    assert db.bootstrap(BEN)["groups"] == []
+    assert [g["id"] for g in db.changes_for(ANNA, since)["groups"]] == [group]
+    assert db.changes_for(BEN, since)["groups"] == []
+
+
+def test_list_moves_into_group_and_out_when_group_deleted(db):
+    group = new_id()
+    list_id = make_list(db)
+    run(db, ANNA, op("group", "create", group, {"name": "Shopping"}))
+    res = run(db, ANNA, op("list_pref", "update", list_id, {"group_id": group}))
+    assert res["status"] == "applied"
+    assert db.bootstrap(ANNA)["list_prefs"][0]["group_id"] == group
+    since = db.rev
+    run(db, ANNA, op("group", "delete", group))
+    changes = db.changes_for(ANNA, since)
+    assert changes["groups"][0]["deleted"] is True
+    assert changes["list_prefs"][0]["group_id"] is None
+
+
+def test_group_rename(db):
+    group = new_id()
+    run(db, ANNA, op("group", "create", group, {"name": "Shops"}))
+    run(db, ANNA, op("group", "update", group, {"name": "Shopping"}))
+    assert db.bootstrap(ANNA)["groups"][0]["name"] == "Shopping"
+
+
+def test_stranger_cannot_use_or_change_a_group(db):
+    group = new_id()
+    run(db, ANNA, op("group", "create", group, {"name": "Shopping"}))
+    eve_list = make_list(db, EVE)
+    assert run(db, EVE, op("group", "update", group, {"name": "mine"}))["error"] == "not_found"
+    assert run(db, EVE, op("group", "delete", group))["error"] == "not_found"
+    assert run(db, EVE, op("list_pref", "update", eve_list, {"group_id": group}))["error"] == "invalid_value"
+    assert db.bootstrap(ANNA)["groups"][0]["name"] == "Shopping"
+    # Eve's own group with the same id is separate from Anna's.
+    assert run(db, EVE, op("group", "create", group, {"name": "Eve's"}))["status"] == "applied"
+    assert db.bootstrap(ANNA)["groups"][0]["name"] == "Shopping"
+
+
+def test_group_needs_a_name(db):
+    assert run(db, ANNA, op("group", "create", new_id(), {}))["error"] == "missing_field"
+    assert run(db, ANNA, op("group", "create", new_id(), {"name": "  "}))["error"] == "invalid_value"
+
+
+def test_migrates_schema_1_to_2(tmp_path):
+    path = str(tmp_path / "old.db")
+    first = Database(path)
+    list_id = make_list(first)
+    first.conn.execute("DROP TABLE groups")
+    first.conn.execute("UPDATE meta SET value = '1' WHERE key = 'schema_version'")
+    first.close()
+    second = Database(path)
+    assert second.get_list(list_id)["name"] == "Groceries"
+    assert second._meta("schema_version", "0") == "2"  # noqa: SLF001
+    assert run(second, ANNA, op("group", "create", new_id(), {"name": "x"}))["status"] == "applied"
+    second.close()
