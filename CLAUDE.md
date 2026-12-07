@@ -4,7 +4,7 @@ Self-hosted replacement for Microsoft To Do (retiring 30 June 2027): a Home Assi
 
 ## Repo layout
 
-- `integration/custom_components/doable/` – HA custom integration (Python), HACS-installable (`hacs.json` at repo root)
+- `integration/custom_components/doable/` – HA custom integration (Python), HACS-installable (`hacs.json` at repo root; HACS installs the `doable.zip` release asset, because the integration is not in a root `custom_components/` folder)
 - `integration/tests/` – pytest with `pytest-homeassistant-custom-component`
 - `android/` – Android app (Kotlin, Jetpack Compose, Material 3, Room, OkHttp, WorkManager, Glance)
 - `docs/` – plan, designs, decisions
@@ -12,12 +12,12 @@ Self-hosted replacement for Microsoft To Do (retiring 30 June 2027): a Home Assi
 ## Fixed decisions
 
 - Integration domain `doable`; display name "Do-able"; Android package `com.<owner>.doable` (ask for `<owner>` before creating the Android project).
-- Storage: one SQLite file `/config/doable.db` (WAL), Python `sqlite3` via `hass.async_add_executor_job`. No ORM, minimal dependencies.
+- Storage: one SQLite file `/config/doable.db` (WAL), Python `sqlite3` on one connection in a dedicated single-thread executor owned by the integration (not HA's shared pool). No ORM, minimal dependencies.
 - API: custom websocket commands `doable/*` (bootstrap, changes, subscribe, mutate, share, users, settings); HTTP only for file uploads under `/api/doable/files`.
-- Sync: household-wide revision counter + `changes` log; client-generated UUIDs; `client_id` idempotency; field-level conflict detection using base values (rules in PLAN.md).
+- Sync: household-wide revision counter + `changes` log; client-generated UUIDs; `client_id` idempotency; field-level conflict detection using base values; explicit `revoked`/`gone` events when someone loses access (rules in PLAN.md).
 - Auth: HA's standard OAuth2 login flow in the app; refresh token in encrypted storage. No long-lived tokens, no certificate pinning.
 - Remote access: existing nginx reverse proxy with Let's Encrypt on a public IP. Nothing in the code may assume Nabu Casa.
-- Reminders: local AlarmManager alarms on the phone; shared-activity notifications via HA `notify.mobile_app_*`. No Firebase.
+- Reminders: per user (`reminders` table), local AlarmManager alarms on the phone; shared-activity notifications via HA `notify.mobile_app_*`. No Firebase.
 - Lists can optionally be exposed as HA `todo` entities (`expose_entity`).
 
 ## Security rules (non-negotiable)
