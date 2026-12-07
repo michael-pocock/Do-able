@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Task detail</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0}
+button,input,textarea{font:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer}
+a{color:#1F5FBF}a:hover{color:#174A94}
+.card{background:#FFFFFF;border-radius:14px;display:flex;flex-direction:column;overflow:hidden}
+.opt{display:flex;align-items:center;gap:14px;min-height:52px;padding:0 16px;text-align:left;font-size:15px;color:#5B6168;width:100%;box-sizing:border-box}
+.opt+.opt{border-top:1px solid #EEEEEA}
+.on{color:#1F5FBF;font-weight:600}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #F7F7F4; font-family: Figtree, system-ui, sans-serif; color: #1A1C1E; display: flex; flex-direction: column">
+  <div style="display: flex; align-items: center; padding: 12px 8px 4px">
+    <button aria-label="Back" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1A1C1E" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <span style="font-size: 15px; color: #5B6168">Tasks</span>
+  </div>
+  <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 10px; padding: 0 12px">
+    <div class="card">
+      <div style="display: flex; align-items: flex-start; gap: 4px; padding: 8px 4px 4px">
+        <button aria-label="Complete task" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; flex-shrink: 0"><span style="width: 24px; height: 24px; border-radius: 12px; border: 2px solid #5B6168; box-sizing: border-box"></span></button>
+        <h1 style="margin: 9px 0 0; flex-grow: 1; font-size: 21px; font-weight: 700; line-height: 1.25">Buy birthday present for Lena</h1>
+        <button aria-label="Mark as important" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; flex-shrink: 0"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8 6.6 19.7l1.1-6.1L3.2 9.4l6.1-.8z"/></svg></button>
+      </div>
+      <div style="display: flex; align-items: center; gap: 4px; padding: 0 4px; min-height: 44px"><button aria-label="Mark step not done" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><span style="width: 18px; height: 18px; border-radius: 9px; background: #1F5FBF; display: flex; align-items: center; justify-content: center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg></span></button><span style="font-size: 15px; text-decoration: line-through; color: #5B6168">Ask Anna for ideas</span></div>
+      <div style="display: flex; align-items: center; gap: 4px; padding: 0 4px; min-height: 44px"><button aria-label="Complete step" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><span style="width: 18px; height: 18px; border-radius: 9px; border: 2px solid #5B6168; box-sizing: border-box"></span></button><span style="font-size: 15px">Order online by Wednesday</span></div>
+      <button style="display: flex; align-items: center; gap: 4px; padding: 0 4px 6px; min-height: 44px; font-size: 15px; color: #1F5FBF; font-weight: 600"><span style="width: 44px; display: flex; justify-content: center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span>Next step</button>
+    </div>
+    <div class="card">
+      <button class="opt on"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"/></svg>Added to My Day</button>
+    </div>
+    <div class="card">
+      <button class="opt on"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg><span style="display: flex; flex-direction: column"><span>Remind me at 18:00</span><span style="font-size: 13px; font-weight: 400; color: #5B6168">Today</span></span></button>
+      <button class="opt on"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Due Wed, 9 December</button>
+      <button class="opt"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3"/></svg>Repeat</button>
+      <button class="opt"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Assign to</button>
+    </div>
+    <div class="card">
+      <div class="opt" style="gap: 10px"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="7.5" r="1.2"/></svg><span style="padding: 4px 10px; border-radius: 999px; background: #EDE7F6; color: #5B21B6; font-size: 13px; font-weight: 600">Family</span><button style="min-height: 44px; padding: 0 6px; font-size: 14px; color: #1F5FBF; font-weight: 600">Add category</button></div>
+      <button class="opt"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7"/></svg>Add file</button>
+    </div>
+    <label class="card" style="padding: 12px 16px; gap: 4px">
+      <span style="font-size: 13px; color: #5B6168">Note</span>
+      <textarea aria-label="Note" rows="2" style="font-size: 15px; resize: none; outline: none; line-height: 1.4">She mentioned the pottery class at the community centre.</textarea>
+    </label>
+  </div>
+  <div style="display: flex; align-items: center; padding: 8px 8px 16px 20px; border-top: 1px solid #E2E2DD; margin-top: 10px">
+    <span style="font-size: 13px; color: #5B6168">Created by you on Fri, 4 December</span>
+    <button aria-label="Delete task" style="margin-left: auto; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#B42318" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

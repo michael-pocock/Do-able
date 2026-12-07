@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>My Day</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0}
+button,input{font:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer}
+a{color:#1F5FBF}a:hover{color:#174A94}
+.task{display:flex;align-items:center;gap:12px;background:#FFFFFF;border-radius:12px;padding:10px 6px 10px 10px;box-shadow:0 1px 0 #E2E2DD}
+.chk{width:44px;height:44px;flex-shrink:0;display:flex;align-items:center;justify-content:center}
+.meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;font-size:13px;color:#5B6168}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #FBF3E6; font-family: Figtree, system-ui, sans-serif; color: #1A1C1E; display: flex; flex-direction: column">
+  <div style="display: flex; align-items: center; padding: 12px 8px 0">
+    <button aria-label="Back" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1A1C1E" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button aria-label="Suggestions" style="margin-left: auto; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1A1C1E" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z"/></svg></button>
+    <button aria-label="Sort" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1A1C1E" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 4v16M3 16l4 4 4-4M17 20V4M13 8l4-4 4 4"/></svg></button>
+  </div>
+  <div style="padding: 4px 20px 16px">
+    <h1 style="margin: 0; font-size: 32px; font-weight: 700; color: #7C2D12">My Day</h1>
+    <p style="margin: 4px 0 0; font-size: 15px; color: #7C4A26">Sunday, 6 December</p>
+  </div>
+  <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 8px; padding: 0 12px">
+    <div class="task">
+      <button class="chk" aria-label="Complete Pay electricity bill"><span style="width: 22px; height: 22px; border-radius: 11px; border: 2px solid #5B6168; box-sizing: border-box"></span></button>
+      <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 3px">
+        <span style="font-size: 16px">Pay electricity bill</span>
+        <span class="meta"><span>Tasks</span><span style="color: #B42318; font-weight: 600">Due today</span><span>Every month</span></span>
+      </div>
+      <button aria-label="Remove importance" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="#C2410C" stroke="#C2410C" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8 6.6 19.7l1.1-6.1L3.2 9.4l6.1-.8z"/></svg></button>
+    </div>
+    <div class="task">
+      <button class="chk" aria-label="Complete Buy birthday present for Lena"><span style="width: 22px; height: 22px; border-radius: 11px; border: 2px solid #5B6168; box-sizing: border-box"></span></button>
+      <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 3px">
+        <span style="font-size: 16px">Buy birthday present for Lena</span>
+        <span class="meta"><span>Tasks</span><span>0 of 2 steps</span><span>Reminder 18:00</span></span>
+      </div>
+      <button aria-label="Mark as important" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8 6.6 19.7l1.1-6.1L3.2 9.4l6.1-.8z"/></svg></button>
+    </div>
+    <div class="task">
+      <button class="chk" aria-label="Complete Take out recycling"><span style="width: 22px; height: 22px; border-radius: 11px; border: 2px solid #5B6168; box-sizing: border-box"></span></button>
+      <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 3px">
+        <span style="font-size: 16px">Take out recycling</span>
+        <span class="meta"><span>Chores</span><span style="color: #B42318; font-weight: 600">Due today</span><span>Every week</span><span style="display: flex; align-items: center; gap: 4px"><span style="width: 16px; height: 16px; border-radius: 8px; background: #DDE7F7; color: #1F5FBF; font-size: 9px; font-weight: 700; display: flex; align-items: center; justify-content: center">M</span>Assigned to you</span></span>
+      </div>
+      <button aria-label="Mark as important" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8 6.6 19.7l1.1-6.1L3.2 9.4l6.1-.8z"/></svg></button>
+    </div>
+    <div class="task">
+      <button class="chk" aria-label="Complete Order tomato seeds"><span style="width: 22px; height: 22px; border-radius: 11px; border: 2px solid #5B6168; box-sizing: border-box"></span></button>
+      <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 3px">
+        <span style="font-size: 16px">Order tomato seeds</span>
+        <span class="meta"><span>Garden</span><span>Note</span></span>
+      </div>
+      <button aria-label="Mark as important" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8 6.6 19.7l1.1-6.1L3.2 9.4l6.1-.8z"/></svg></button>
+    </div>
+    <button style="align-self: flex-start; display: flex; align-items: center; gap: 6px; min-height: 44px; margin-top: 8px; padding: 0 12px; border-radius: 10px; background: #F3E3CB; font-size: 14px; font-weight: 600; color: #7C2D12"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7C2D12" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>Completed 1</button>
+  </div>
+  <div style="padding: 12px 12px 20px">
+    <label style="display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 0 16px; border-radius: 14px; background: #FFFFFF; box-shadow: 0 1px 3px rgba(0,0,0,0.12)">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <input placeholder="Add a task" aria-label="Add a task" style="flex-grow: 1; font-size: 16px; outline: none; min-width: 0">
+    </label>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

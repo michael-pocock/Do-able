@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shared list with a conflict notice</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0}
+button,input{font:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer}
+a{color:#1F5FBF}a:hover{color:#174A94}
+.task{display:flex;align-items:center;gap:8px;background:#FFFFFF;border-radius:12px;padding:4px 6px 4px 4px;box-shadow:0 1px 0 #E2E2DD;min-height:52px}
+.chk{width:44px;height:44px;flex-shrink:0;display:flex;align-items:center;justify-content:center}
+.ring{width:22px;height:22px;border-radius:11px;border:2px solid #5B6168;box-sizing:border-box}
+.av{width:22px;height:22px;border-radius:11px;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.meta{font-size:13px;color:#5B6168}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #EAF4EE; font-family: Figtree, system-ui, sans-serif; color: #1A1C1E; display: flex; flex-direction: column; position: relative">
+  <div style="display: flex; align-items: center; padding: 12px 8px 0">
+    <button aria-label="Back" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1A1C1E" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button aria-label="Share list" style="margin-left: auto; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1A1C1E" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5M19 8v6M16 11h6"/></svg></button>
+    <button aria-label="List options" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="#1A1C1E" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
+  </div>
+  <div style="padding: 4px 20px 14px; display: flex; align-items: flex-end; gap: 12px">
+    <div style="display: flex; flex-direction: column">
+      <h1 style="margin: 0; font-size: 32px; font-weight: 700; color: #14532D">Groceries</h1>
+      <p style="margin: 4px 0 0; font-size: 14px; color: #2F5D43">Shared with Anna · sorted by importance</p>
+    </div>
+    <span style="margin-left: auto; display: flex; padding-bottom: 2px"><span class="av" style="width: 28px; height: 28px; border-radius: 14px; background: #DDE7F7; color: #1F5FBF; border: 2px solid #EAF4EE">M</span><span class="av" style="width: 28px; height: 28px; border-radius: 14px; background: #F6E3D3; color: #9A3412; border: 2px solid #EAF4EE; margin-left: -8px">A</span></span>
+  </div>
+  <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 6px; padding: 0 12px">
+    <div class="task"><button class="chk" aria-label="Complete Coffee beans"><span class="ring"></span></button><span style="flex-grow: 1; font-size: 16px">Coffee beans</span><button aria-label="Remove importance" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="20" height="20" viewBox="0 0 24 24" fill="#C2410C" stroke="#C2410C" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8 6.6 19.7l1.1-6.1L3.2 9.4l6.1-.8z"/></svg></button></div>
+    <div class="task" style="box-shadow: 0 0 0 2px #E8A33D"><button class="chk" aria-label="Complete Oat milk, 2 litres"><span class="ring"></span></button><div style="flex-grow: 1; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 16px">Oat milk, 2 litres</span><span class="meta" style="color: #8A4B08">Renamed by Anna just now</span></div><span style="width: 44px"></span></div>
+    <div class="task"><button class="chk" aria-label="Complete Dish soap"><span class="ring"></span></button><div style="flex-grow: 1; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 16px">Dish soap</span><span class="meta" style="display: flex; align-items: center; gap: 6px"><span class="av" style="width: 16px; height: 16px; font-size: 9px; background: #F6E3D3; color: #9A3412">A</span>Assigned to Anna</span></div><span style="width: 44px"></span></div>
+    <div class="task"><button class="chk" aria-label="Complete Bread"><span class="ring"></span></button><span style="flex-grow: 1; font-size: 16px">Bread</span><span style="width: 44px"></span></div>
+    <div class="task"><button class="chk" aria-label="Complete Eggs"><span class="ring"></span></button><div style="flex-grow: 1; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 16px">Eggs</span><span class="meta">Note: free-range, 10 pack</span></div><span style="width: 44px"></span></div>
+    <div class="task"><button class="chk" aria-label="Complete Bananas"><span class="ring"></span></button><span style="flex-grow: 1; font-size: 16px">Bananas</span><span style="width: 44px"></span></div>
+    <button style="align-self: flex-start; display: flex; align-items: center; gap: 6px; min-height: 44px; margin-top: 6px; padding: 0 12px; border-radius: 10px; background: #D3E8DB; font-size: 14px; font-weight: 600; color: #14532D"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#14532D" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>Completed 2</button>
+    <div class="task" style="background: #F4F9F6; box-shadow: none"><button class="chk" aria-label="Mark Butter not completed"><span style="width: 22px; height: 22px; border-radius: 11px; background: #2E7D4F; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg></span></button><div style="flex-grow: 1; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 16px; text-decoration: line-through; color: #5B6168">Butter</span><span class="meta">Completed by Anna, 17:42</span></div></div>
+    <div class="task" style="background: #F4F9F6; box-shadow: none"><button class="chk" aria-label="Mark Apples not completed"><span style="width: 22px; height: 22px; border-radius: 11px; background: #2E7D4F; display: flex; align-items: center; justify-content: center"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg></span></button><div style="flex-grow: 1; display: flex; flex-direction: column; gap: 2px"><span style="font-size: 16px; text-decoration: line-through; color: #5B6168">Apples</span><span class="meta">Completed by you, 12:10</span></div></div>
+  </div>
+  <div style="margin: 0 12px 10px; display: flex; align-items: center; gap: 8px; padding: 10px 8px 10px 16px; border-radius: 12px; background: #2B2D31; color: #F3F3F1" role="status">
+    <span style="flex-grow: 1; font-size: 14px; line-height: 1.35">Anna renamed this item while you were editing. Her version was kept.</span>
+    <button style="min-height: 44px; padding: 0 10px; font-size: 14px; font-weight: 700; color: #9CC3FF; white-space: nowrap">Keep mine</button>
+  </div>
+  <div style="padding: 0 12px 20px">
+    <label style="display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 0 16px; border-radius: 14px; background: #FFFFFF; box-shadow: 0 1px 3px rgba(0,0,0,0.12)">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <input placeholder="Add an item" aria-label="Add an item" style="flex-grow: 1; font-size: 16px; outline: none; min-width: 0">
+    </label>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

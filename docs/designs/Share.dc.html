@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Share a list</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0}
+button,input{font:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer}
+a{color:#1F5FBF}a:hover{color:#174A94}
+.card{background:#FFFFFF;border-radius:14px;display:flex;flex-direction:column;overflow:hidden}
+.p{display:flex;align-items:center;gap:12px;min-height:60px;padding:0 8px 0 16px}
+.p+.p{border-top:1px solid #EEEEEA}
+.av{width:36px;height:36px;border-radius:18px;font-size:15px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.h{margin:8px 4px 0;font-size:13px;font-weight:700;letter-spacing:0.04em;color:#5B6168}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #F7F7F4; font-family: Figtree, system-ui, sans-serif; color: #1A1C1E; display: flex; flex-direction: column">
+  <div style="display: flex; align-items: center; gap: 4px; padding: 12px 8px 8px">
+    <button aria-label="Close" style="width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1A1C1E" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <h1 style="margin: 0; font-size: 20px; font-weight: 700">Share Groceries</h1>
+  </div>
+  <div style="flex-grow: 1; display: flex; flex-direction: column; gap: 8px; padding: 0 12px">
+    <p class="h">MEMBERS</p>
+    <div class="card">
+      <div class="p"><span class="av" style="background: #DDE7F7; color: #1F5FBF">M</span><span style="display: flex; flex-direction: column; flex-grow: 1"><span style="font-size: 16px">You</span><span style="font-size: 13px; color: #5B6168">Owner</span></span></div>
+      <div class="p"><span class="av" style="background: #F6E3D3; color: #9A3412">A</span><span style="display: flex; flex-direction: column; flex-grow: 1"><span style="font-size: 16px">Anna</span><span style="font-size: 13px; color: #5B6168">Member · can add, edit and complete</span></span><button style="min-height: 44px; padding: 0 10px; font-size: 14px; font-weight: 600; color: #B42318">Remove</button></div>
+    </div>
+    <p class="h">ADD FROM HOME ASSISTANT</p>
+    <div class="card">
+      <div class="p"><span class="av" style="background: #E3F1E8; color: #2E7D4F">J</span><span style="display: flex; flex-direction: column; flex-grow: 1"><span style="font-size: 16px">Jonas</span><span style="font-size: 13px; color: #5B6168">HA user</span></span><button style="min-height: 40px; padding: 0 16px; border-radius: 20px; background: #DDE7F7; font-size: 14px; font-weight: 700; color: #1F5FBF">Add</button></div>
+      <div class="p"><span class="av" style="background: #EDE7F6; color: #5B21B6">R</span><span style="display: flex; flex-direction: column; flex-grow: 1"><span style="font-size: 16px">Ruth</span><span style="font-size: 13px; color: #5B6168">HA user</span></span><button style="min-height: 40px; padding: 0 16px; border-radius: 20px; background: #DDE7F7; font-size: 14px; font-weight: 700; color: #1F5FBF">Add</button></div>
+    </div>
+    <p style="margin: 0 4px; font-size: 13px; line-height: 1.45; color: #5B6168">Only Home Assistant users appear here. To share with someone new, add them under Settings, People in Home Assistant.</p>
+    <p class="h">NOTIFY ME WHEN</p>
+    <div class="card">
+      <label class="p" style="cursor: pointer"><span style="flex-grow: 1; font-size: 16px">Someone completes a task</span><input type="checkbox" checked aria-label="Someone completes a task" style="width: 22px; height: 22px; accent-color: #1F5FBF"></label>
+      <label class="p" style="cursor: pointer"><span style="flex-grow: 1; font-size: 16px">A task is assigned to me</span><input type="checkbox" checked aria-label="A task is assigned to me" style="width: 22px; height: 22px; accent-color: #1F5FBF"></label>
+      <label class="p" style="cursor: pointer"><span style="flex-grow: 1; font-size: 16px">Someone adds a task</span><input type="checkbox" aria-label="Someone adds a task" style="width: 22px; height: 22px; accent-color: #1F5FBF"></label>
+    </div>
+  </div>
+  <div style="padding: 12px 12px 20px">
+    <button style="width: 100%; min-height: 52px; border-radius: 14px; border: 1.5px solid #E7B4AE; font-size: 16px; font-weight: 700; color: #B42318">Stop sharing</button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

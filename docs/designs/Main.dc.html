@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Home: smart lists and lists</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+a{color:#1F5FBF}a:hover{color:#174A94}
+.row{display:flex;align-items:center;gap:14px;width:100%;min-height:48px;padding:0 20px;box-sizing:border-box;text-align:left;font-size:16px}
+.row .n{margin-left:auto;font-size:14px;color:#5B6168}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; background: #F7F7F4; font-family: Figtree, system-ui, sans-serif; color: #1A1C1E; display: flex; flex-direction: column">
+  <div style="display: flex; align-items: center; gap: 12px; padding: 20px 20px 12px">
+    <div style="width: 40px; height: 40px; border-radius: 20px; background: #DDE7F7; color: #1F5FBF; display: flex; align-items: center; justify-content: center; font-weight: 700">M</div>
+    <div style="display: flex; flex-direction: column">
+      <span style="font-weight: 700; font-size: 17px">Do-able</span>
+      <span style="font-size: 13px; color: #2E7D4F; display: flex; align-items: center; gap: 6px"><span style="width: 8px; height: 8px; border-radius: 4px; background: #2E7D4F"></span>Synced with Home Assistant</span>
+    </div>
+    <button aria-label="Search" style="margin-left: auto; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1A1C1E" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button>
+  </div>
+  <div style="display: flex; flex-direction: column; padding: 4px 0">
+    <button class="row"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#B45309" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5"/></svg>My Day<span class="n">4</span></button>
+    <button class="row"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#C2410C" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8 6.6 19.7l1.1-6.1L3.2 9.4l6.1-.8z"/></svg>Important<span class="n">2</span></button>
+    <button class="row"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Planned<span class="n">6</span></button>
+    <button class="row"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#2E7D4F" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>Assigned to me<span class="n">1</span></button>
+    <button class="row"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>Tasks<span class="n">9</span></button>
+  </div>
+  <div style="height: 1px; background: #E2E2DD; margin: 8px 20px"></div>
+  <div style="flex-grow: 1; display: flex; flex-direction: column">
+    <button class="row" style="font-weight: 600; font-size: 14px; color: #5B6168; min-height: 40px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>HOME</button>
+    <button class="row" style="padding-left: 36px"><span style="width: 28px; height: 28px; border-radius: 8px; background: #E3F1E8; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2E7D4F" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 4h2l2.5 11h11L21 7H7"/><circle cx="9" cy="19" r="1.5"/><circle cx="17" cy="19" r="1.5"/></svg></span>Groceries<span style="margin-left: auto; display: flex"><span style="width: 22px; height: 22px; border-radius: 11px; background: #DDE7F7; color: #1F5FBF; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; border: 2px solid #F7F7F4">M</span><span style="width: 22px; height: 22px; border-radius: 11px; background: #F6E3D3; color: #9A3412; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; border: 2px solid #F7F7F4; margin-left: -6px">A</span></span><span style="font-size: 14px; color: #5B6168; width: 20px; text-align: right">7</span></button>
+    <button class="row" style="padding-left: 36px"><span style="width: 28px; height: 28px; border-radius: 8px; background: #EDE7F6; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6D28D9" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 20l7-7M14 4l6 6-8 8-6-6z"/></svg></span>Chores<span style="margin-left: auto; display: flex"><span style="width: 22px; height: 22px; border-radius: 11px; background: #DDE7F7; color: #1F5FBF; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; border: 2px solid #F7F7F4">M</span><span style="width: 22px; height: 22px; border-radius: 11px; background: #F6E3D3; color: #9A3412; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; border: 2px solid #F7F7F4; margin-left: -6px">A</span></span><span style="font-size: 14px; color: #5B6168; width: 20px; text-align: right">5</span></button>
+    <button class="row"><span style="width: 28px; height: 28px; border-radius: 8px; background: #E3F1E8; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2E7D4F" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 21V11M12 11c0-4 3-7 7-7 0 4-3 7-7 7zM12 14c0-3-2.5-5-6-5 0 3 2.5 5 6 5z"/></svg></span>Garden<span class="n">3</span></button>
+    <button class="row"><span style="width: 28px; height: 28px; border-radius: 8px; background: #DDE7F7; display: flex; align-items: center; justify-content: center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="5" y="7" width="14" height="13" rx="2"/><path d="M9 7V4h6v3"/></svg></span>Holiday packing<span class="n">12</span></button>
+  </div>
+  <div style="display: flex; align-items: center; gap: 8px; padding: 12px 12px 20px; border-top: 1px solid #E2E2DD">
+    <button style="flex-grow: 1; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 8px; font-size: 16px; font-weight: 600; color: #1F5FBF"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New list</button>
+    <button aria-label="New group" style="width: 48px; height: 48px; display: flex; align-items: center; justify-content: center"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#5B6168" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M12 10v6M9 13h6" stroke-linecap="round"/></svg></button>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

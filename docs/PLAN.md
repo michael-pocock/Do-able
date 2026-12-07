@@ -1,0 +1,263 @@
+# Do-able: integration plan and app design
+
+As of 7 December 2026.
+
+## Goal and scope
+
+Build a free, self-hosted replacement for Microsoft To Do before it retires on 30 June 2027: a Home Assistant custom integration that stores and syncs the lists, and an Android app that matches To Do's features for a household on Android phones.
+
+- **Users:** a few household members, each with their own HA user account, all on Android.
+- **Backend:** a Python custom integration inside HA, domain `doable`, shown to people as Do-able. No separate server, no extra port, no own auth.
+- **Clients:** a native Android app (Kotlin, Jetpack Compose), plus a sidebar panel in HA for desktop use.
+- **Compatibility:** shared lists can also show up as standard HA `todo` entities, so voice ("add milk to the shopping list"), automations and dashboard cards keep working.
+- **Out of scope:** iPhone, Windows and Mac native apps; Outlook flagged emails; Microsoft 365 Copilot features.
+
+## Feature parity with Microsoft To Do
+
+Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook flagged email is the only feature dropped.
+
+| Area | To Do feature | How we do it | Phase |
+| --- | --- | --- | --- |
+| Lists | Custom lists with name, emoji and colour | List record with `name`, `icon`, `color` | 1 |
+| Lists | List groups (folders) | `group_id` on a list; groups are per user | 2 |
+| Lists | Reorder lists by drag | `position` per user | 1 |
+| Lists | Default "Tasks" list | One inbox list per user, created on first login | 1 |
+| Lists | Duplicate list | Server command copies list and open tasks | 3 |
+| Smart lists | My Day | Per-user `my_day` rows; clears itself at midnight | 1 |
+| Smart lists | My Day suggestions | Overdue, due today, due soon, recently added | 2 |
+| Smart lists | Important | Filter on `important = true` | 1 |
+| Smart lists | Planned (Overdue, Today, Tomorrow, This week, Later) | Filter on `due` or `reminder_at`, grouped by date | 1 |
+| Smart lists | Assigned to me | Filter on `assignee = me` | 2 |
+| Smart lists | All, Completed | Filters across all lists | 2 |
+| Smart lists | Show or hide each smart list | Per-user setting | 2 |
+| Tasks | Title, complete, star | Core fields | 1 |
+| Tasks | Due date | `due` (date) | 1 |
+| Tasks | Reminder at date and time | `reminder_at` (datetime), alarm scheduled on the phone | 1 |
+| Tasks | Repeat: daily, weekdays, weekly, monthly, yearly, custom | iCalendar RRULE string | 1 |
+| Tasks | Steps (subtasks) with progress "1 of 3" | Ordered `steps`, each with title and done | 1 |
+| Tasks | Promote a step to a task | Server command | 3 |
+| Tasks | Notes | `notes` (plain text, links clickable) | 1 |
+| Tasks | Categories (coloured tags) | Shared category set per household | 2 |
+| Tasks | File attachments (To Do: up to 25 MB) | Stored under `/config/doable/files/`, 25 MB limit | 3 |
+| Tasks | Move task to another list | `list_id` change | 1 |
+| Tasks | "Created" and "Completed by" info | `created_at`, `completed_at`, `completed_by` | 1 |
+| Sharing | Share a list with others | Members chosen from HA users, no invite links | 1 |
+| Sharing | Remove member, leave list, owner | Owner and member roles | 2 |
+| Sharing | Assign a task to a member | `assignee` (HA user id) | 2 |
+| Sharing | Notifications for assigned or completed tasks | HA notify service to the member's phone | 2 |
+| Views | Sort: importance, due date, My Day, A to Z, created | Client-side sort, saved per list per user | 1 |
+| Views | Show or hide completed tasks | Per list, per user | 1 |
+| Views | Search titles, notes and steps | Local search in the app's database | 1 |
+| Views | Drag to reorder tasks, drag to another list | Fractional `position` | 1 |
+| Views | List themes and backgrounds | Colour per list; photos in phase 3 | 2 |
+| Settings | Add new tasks on top, starred to top, confirm delete, completion sound | Per-user settings | 2 |
+| Platform | Works offline, syncs later | Local database plus change queue (outbox) | 1 |
+| Platform | Home screen widget | Glance widget per list or smart list | 2 |
+| Platform | Dark mode | Material 3 dynamic colour | 1 |
+| Platform | Print or email a list | Android share sheet as text | 3 |
+| Platform | Outlook flagged email | Dropped | None |
+
+## List kinds
+
+The app holds three kinds of list side by side in one list drawer, each marked with a small icon.
+
+| Kind | Stored | Sharing | Features | Phase |
+| --- | --- | --- | --- | --- |
+| Do-able list | `doable` integration on the HA server | With HA users | Everything in the parity table | 1 |
+| Local list | Only on this phone (Room database) | None | Everything except sharing, assigning and HA voice or automations | 2 |
+| Linked HA list | Its own integration (Local To-do, Shopping List, Todoist and others) | Through HA | Title, done, due date or time, description | 3 |
+
+- **Creating lists:** the app creates Do-able lists in HA through `doable/mutate`; if the list is exposed to HA, its `todo` entity appears at once, without a restart. Local lists are created on the phone only.
+- **Moving lists:** "Move to Home Assistant" uploads a local list with its tasks and steps, after which it syncs and can be shared. "Keep on this phone only" does the reverse for lists you own; other members lose access, after a confirmation.
+- **Linked lists:** pick any existing HA `todo` entity to show in the app. Features the source cannot store (steps, reminders, repeat, star) are hidden for that list. Linked lists are never copied into Do-able's database.
+- **Backup:** Do-able lists are in HA backups; local lists only in Android's own phone backup, which the app opts into.
+
+## Architecture
+
+We build two things, the integration and the Android app; HA supplies login, remote access, backups, voice and notifications.
+
+```
+Android phone                                   Home Assistant server
++---------------------------+                   +------------------------------------------+
+| Do-able app               |  websocket+HTTPS  | doable integration (custom_components)   |
+|  - Compose screens        | <---------------> |  - commands: bootstrap, changes,         |
+|  - Room database + outbox |   via nginx on    |    subscribe, mutate, share, users ...   |
+|  - local reminder alarms  |   the public IP   |  - SQLite /config/doable.db              |
++---------------------------+                   |  - sync log, conflict checks, repeats    |
+                                                |  - optional todo entity per list         |
++---------------------------+  shared activity  |  - notify.mobile_app_* for activity      |
+| HA Companion app          | <---------------- +------------------------------------------+
+|  - shows notifications    |                     | Sidebar panel | Voice / automations |
++---------------------------+                     +---------------+---------------------+
+```
+
+The app reads only its local copy and syncs over HA's websocket. Shared-activity alerts reach phones through the Companion app, so our app needs no push server.
+
+### Remote access through nginx
+
+The app uses the same public HTTPS address as the Companion app: HA behind nginx, port-forwarded on the UniFi gateway, Let's Encrypt certificate, UniFi geo-blocking to allowed countries. No new port or forward is needed.
+
+- **nginx, websocket:** keep the `Upgrade` and `Connection` headers on `/api/websocket` and set `proxy_read_timeout 90s`; the app pings every 30 seconds.
+- **nginx, uploads:** set `client_max_body_size 25m`; the 1 MB default would reject attachments.
+- **HA:** `use_x_forwarded_for: true` and `trusted_proxies` set to the nginx address, so login bans see the real client IP.
+- **Security:** every household user gets two-factor login (TOTP), `ip_ban_enabled` stays on. The app trusts only public certificates (no pinning; Let's Encrypt renews). The integration adds no endpoint without HA's login.
+
+### Authentication
+
+The app uses HA's standard OAuth2 login flow (the same one the Companion app uses): the user signs in once (password + MFA) in a browser tab, the app receives a refresh token, stores it encrypted (Android Keystore), and silently exchanges it for 30-minute access tokens. No long-lived access tokens, no certificate pinning. Re-login only if the token is revoked from the HA profile page.
+
+## Data model
+
+Data lives in one SQLite file in HA's config folder (`/config/doable.db`, WAL mode), so HA backups include it. Use Python's built-in `sqlite3` through `hass.async_add_executor_job`; no extra dependencies. Every write bumps a household-wide revision counter, which drives sync.
+
+| Table | Key fields | Notes |
+| --- | --- | --- |
+| `lists` | id, name, icon, color, owner_id, expose_entity, created_at, rev, deleted | Shared data; `deleted` is a tombstone so offline phones learn about deletes |
+| `list_members` | list_id, user_id, role | Role is `owner` or `member`; user_id is the HA user id |
+| `list_prefs` | user_id, list_id, group_id, position, sort, show_completed | Per-user view of a list |
+| `groups` | id, user_id, name, position | List groups are personal, as in To Do |
+| `tasks` | id, list_id, title, notes, important, due, reminder_at, recurrence, assignee, position, created_at, created_by, completed_at, completed_by, rev, deleted | `completed_at` set means done; `recurrence` is an RRULE such as `FREQ=WEEKLY;BYDAY=MO,WE` |
+| `steps` | id, task_id, title, done, position, rev | Ordered by `position` |
+| `my_day` | user_id, task_id, date | Per user: each person plans their own day, even on shared lists |
+| `categories` | id, name, color | One set per household |
+| `task_categories` | task_id, category_id | Many to many |
+| `attachments` | id, task_id, filename, mime, size, path | Files under `/config/doable/files/` (never `/config/www`) |
+| `user_settings` | user_id, key, value | Smart list toggles, add-on-top, completion sound |
+| `linked_lists` | user_id, entity_id, position, group_id | Each person's chosen linked HA lists |
+| `changes` | rev, entity, entity_id, fields, user_id, at | Change log for delta sync; pruned after 90 days |
+| `applied_mutations` | client_id, rev, at | Idempotency: a retried change is applied only once |
+
+- **Ids:** UUIDs generated by the client, so offline-created items keep their id.
+- **Repeating tasks** behave like To Do: completing one marks it done and creates the next occurrence as a new task, with steps reset, categories copied and the due date and reminder moved forward.
+- **Positions** are fractional strings (for example `a0`, `a0V`, `a1`), so a drag writes one row instead of renumbering the list.
+- **Local lists** use the same tables in the phone's Room database, with `kind = local`; their changes never enter the outbox.
+
+## API
+
+The app talks to HA over HA's own websocket connection, using custom commands registered with `websocket_api.async_register_command`; only file uploads use HTTP (`HomeAssistantView`, `requires_auth = True`). Every command checks that the user is a member of the list it touches.
+
+| Command | Sends | Returns |
+| --- | --- | --- |
+| `doable/bootstrap` | nothing | Everything the user can see, plus the current `rev` |
+| `doable/changes` | `since_rev` | Changes after that revision visible to this user, or `reset: true` if the log was pruned |
+| `doable/subscribe` | nothing | A live stream: one event per change the user may see, with its `rev` |
+| `doable/mutate` | `client_id`, a list of ops (create, update, delete) with base values | Per op: `applied` with new `rev`, or `conflict` with the server's current values |
+| `doable/share` | `list_id`, `user_ids`, role | The updated member list |
+| `doable/users` | nothing | HA users who can be added to lists (people, not system users) |
+| `doable/settings` | key and value | The user's settings |
+| `POST /api/doable/files` | multipart file, `task_id` | Attachment record (25 MB limit) |
+| `GET /api/doable/files/{id}` | nothing | The file (as a download), after a membership check |
+
+**HA entities:** lists with `expose_entity = true` are `todo` entities. Built-in actions (`todo.add_item`, `todo.update_item`, `todo.get_items`, `todo.remove_item`) map to title, done, due and notes, so voice and automations work; anything richer goes through the commands above.
+
+**Linked lists** use HA's own to-do API, not ours: the websocket commands `todo/item/list` and `todo/item/subscribe`, and the `todo.*` actions.
+
+## Sync, offline and conflicts
+
+Conflicts are detected per field, not per task, so two people editing different parts of the same task never collide.
+
+**How a change travels**
+
+1. The app writes the change to its local database at once, so the screen updates even offline.
+2. It adds an op to an outbox: the entity id, the new values, and the values it saw before the edit (the base).
+3. When online, the app first fetches changes since its last `rev`, then sends the outbox in order.
+4. The server compares each changed field's base with its current value. Equal: applied. Different: that field is a conflict; the other fields still apply.
+5. Every phone with the app open receives the result through `subscribe` within a second.
+
+**Conflict rules**
+
+| Case | Result |
+| --- | --- |
+| Different fields of one task | Both changes kept |
+| Steps added by two people | Both kept (steps are separate rows) |
+| Same field, e.g. both rename a task | Server value stays; the app shows "Anna changed this" with a Keep mine button |
+| Notes edited by both | Server value stays; your version is kept as a draft you can restore |
+| Done vs not done | Done wins |
+| Edit on a deleted task | Delete stays; the app offers Restore (tombstones are kept 90 days) |
+| Two drags to the same spot | Both land, ordered by task id |
+| My Day, sort, list order | Per user, so never in conflict |
+
+## Reminders and notifications
+
+- **Own reminders:** the app schedules an exact alarm (`AlarmManager`) for every task with a `reminder_at`. It rings offline and survives reboots. Notification buttons: Complete, Snooze 1 hour, Open. Android 14+ needs the exact-alarm permission: ask on first reminder, fall back to inexact alarms.
+- **Shared activity:** when a task is assigned to you, or someone completes a task on a shared list, the integration calls HA's `notify.mobile_app_<phone>` service for the members who opted in. Keep notification text short (it may pass through Google's push service). Tapping opens our app on that task.
+- **Automations:** at each reminder time the integration fires an HA event, `doable_reminder`.
+- **Per-user control:** each person chooses which shared-activity notifications they get.
+
+## Android app architecture
+
+A single-activity Kotlin app where the local database is the only thing the screens read.
+
+| Layer | Choice | Job |
+| --- | --- | --- |
+| UI | Jetpack Compose, Material 3 | Screens, drag and drop, dynamic colour and dark mode |
+| State | ViewModels with Kotlin Flow | Screens observe database queries and redraw on change |
+| Local data | Room (SQLite) | Mirror of the user's lists, tasks and steps, local lists, plus the outbox |
+| Sync | OkHttp websocket client, WorkManager | Live subscription while open; outbox flush and catch-up every 15 minutes in the background |
+| Auth | HA OAuth login, tokens in encrypted storage | Connects through the existing nginx proxy |
+| Reminders | AlarmManager exact alarms | Local reminder notifications |
+| Widget | Jetpack Glance | Home screen widget for My Day or any list |
+| Recurrence | A small RRULE library | Shows "Every 2 weeks on Mon, Wed" and computes the next date |
+
+Installed from a signed APK; no Play Store account needed. Keep the signing key safe.
+
+Screen designs (static HTML mockups, 390x844) are in `docs/designs/`: Home, My Day, a shared list with a conflict notice, Task detail, Share a list. Look: Figtree font, warm My Day tint (#FBF3E6), green shared-list tint (#EAF4EE), accent blue #1F5FBF, star orange #C2410C. They reference a `support.js` from the design tool, so read the markup rather than opening them in a browser.
+
+## Security requirements
+
+1. **Entity exposure:** HA users can read all entity states, so a list becomes a `todo` entity only when `expose_entity` is on (default on for shared lists, off for single-owner lists).
+2. **One central permission check** for every command and every `subscribe`/`changes` event: a user only ever receives data from lists they are a member of. Tests must try to read another user's list.
+3. **Minimal dependencies:** the integration runs with full HA access; use the standard library where possible and pin versions.
+4. **Attachments:** never in `/config/www`; sanitise file names (no path traversal), enforce 25 MB, serve with `Content-Disposition: attachment`.
+5. **Sidebar panel:** render all task text as plain text (no HTML injection), since the panel runs with the user's HA session.
+6. **Lost phone:** family accounts are non-admin in HA; tokens revocable from the HA profile.
+7. **Backups:** HA backups stay encrypted (default); the database uses WAL and a pre-backup checkpoint.
+8. **Migration tokens:** delete Microsoft Graph tokens after the import.
+
+## Migration from Microsoft To Do
+
+Import through the Microsoft Graph To Do API (works with personal accounts), once per household member, after phase 1 ships and well before 30 June 2027.
+
+| To Do (Graph) | Ours |
+| --- | --- |
+| `todoTaskList` displayName | `lists.name` |
+| task title, body | `title`, `notes` |
+| importance `high` | `important = true` |
+| status, completedDateTime | `completed_at` |
+| dueDateTime | `due` |
+| reminderDateTime | `reminder_at` |
+| recurrence pattern | RRULE string |
+| checklistItems | `steps` |
+| categories | `categories`, matched by name |
+| file attachments | `attachments` (phase 3) |
+
+- **Shared lists:** imported once, by their owner; the importer skips lists shared with you.
+- **Not imported:** My Day, list groups, list themes.
+- **Fallback:** Microsoft's export file, once released.
+
+## Roadmap
+
+| Phase | Target | Contents |
+| --- | --- | --- |
+| 1: Replace daily use | Dec 2026 to Mar 2027 | Integration storage, sync and API; lists, tasks, steps, notes; due dates, reminders, repeat; My Day, Important, Planned; sharing with household members; offline outbox, search, sort; import from Microsoft To Do |
+| Gate: switch-over | ~Apr 2027 | All lists imported, 2 weeks of daily use without To Do |
+| 2: Match To Do | Apr to Jun 2027 | List groups, categories; assign tasks, Assigned to me; shared-activity notifications; My Day suggestions; home screen widget; sidebar panel in HA; settings, colours, local lists |
+| Gate: 30 Jun 2027 | | To Do apps retire; parity reached |
+| 3: Extras | From Jul 2027 | File attachments; promote a step to a task; duplicate a list; print or share a list; photo backgrounds; linked HA lists |
+
+## Open questions
+
+- Should people without an HA account get access? (Would need HA users created for them.)
+- App icon.
+- Is 25 MB per attachment right for the HA disk?
+
+## Risks
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| An HA update breaks the integration | Sync stops until fixed | Small API surface; hassfest + tests against HA beta monthly |
+| Android 14+ denies exact alarms by default | Reminders arrive late | Ask for permission; fall back to inexact alarms |
+| Battery saving closes the live connection | Shared changes appear only when the app opens | Background catch-up every 15 minutes; Companion notifications |
+| Backup taken mid-write | Damaged database in the backup | WAL mode plus HA's pre-backup hook to checkpoint |
+| Graph API access ends before import | Manual migration | Import early, in phase 1 |
+| Scope grows past spare time | Not ready by June 2027 | Ship phase 1 first |
