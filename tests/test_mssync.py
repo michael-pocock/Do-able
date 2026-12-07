@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from datetime import date, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -33,6 +34,8 @@ class FakeGraph:
         self.versions: dict[str, int] = {}
         self.removed: dict[str, list[tuple[int, str]]] = {}
         self.writes: list[tuple[str, str]] = []
+        self.reject_titles: set[str] = set()  # PATCHes to tasks with these titles fail with 400
+        self.shift_repeat_due = False  # like Graph, move a new repeating task's local-time due a day on
 
     def add_list(self, name: str, wellknown: str = "none", owner: bool = True) -> str:
         lid = f"L{next(self.ids)}"
@@ -90,7 +93,7 @@ class FakeGraph:
 
     async def request(self, method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         self.writes.append((method, url))
-        body = body or {}
+        body = dict(body or {})
         if method == "POST" and url == "/me/todo/lists":
             return self.lists[self.add_list(body["displayName"])]
         m = re.match(r"/me/todo/lists/(\w+)$", url)
@@ -99,6 +102,10 @@ class FakeGraph:
             return self.lists[m.group(1)]
         m = re.match(r"/me/todo/lists/(\w+)/tasks$", url)
         if m and method == "POST":
+            due = body.get("dueDateTime")
+            if self.shift_repeat_due and body.get("recurrence") and due and due["timeZone"] != "UTC":
+                day = date.fromisoformat(due["dateTime"][:10]) + timedelta(days=1)
+                body["dueDateTime"] = {**due, "dateTime": f"{day.isoformat()}T00:00:00"}
             tid = self.add_task(m.group(1), body.pop("title"), **body)
             return self.tasks[m.group(1)][tid]
         m = re.match(r"/me/todo/lists/(\w+)/tasks/(\w+)$", url)
@@ -109,6 +116,16 @@ class FakeGraph:
             if method == "DELETE":
                 self.delete_task(lid, tid)
                 return {}
+            if method == "GET":
+                return dict(self.tasks[lid][tid])
+            task = self.tasks[lid][tid]
+            if task["title"] in self.reject_titles:
+                raise GraphError(400, "invalidRequest", "rejected")
+            if "recurrence" in body:
+                # Graph can't update a repeat (Error converting value to type 'Microsoft.OData.Edm.Date').
+                raise GraphError(400, "invalidRequest", "Invalid JSON, Error converting value")
+            if "dueDateTime" in body and task.get("recurrence"):
+                body = {k: v for k, v in body.items() if k != "dueDateTime"}  # Graph moves it on instead
             self.tasks[lid][tid].update(body)
             self.touch(tid)
             return self.tasks[lid][tid]
@@ -805,11 +822,17 @@ async def test_choose_which_lists_sync(hass, graph, make_client):  # noqa: F811
     walmart_id = (await lists_by_name(hass, user))["Walmart"]
     assert list(await local_tasks(hass, user, walmart_id)) == ["Soap"]
 
-    # A list shared with others, and the Tasks list, are kept in Do-able when switched off.
+    # Remove deletes a shared list for everyone; Convert keeps it, with its sharing.
     family_id = (await lists_by_name(hass, user))["Family"]
     await anna.ok("doable/share", list_id=family_id, user_ids=[ben.user.id])
-    result = await anna.ok("doable/ms/list_sync", remote_id=family, enabled=False)
+    result = await anna.ok("doable/ms/list_sync", list_id=family_id, enabled=False)
     assert result["removed"] is False and "Family" in await lists_by_name(hass, user)
+    await anna.ok("doable/ms/list_sync", list_id=family_id, enabled=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    result = await anna.ok("doable/ms/list_sync", remote_id=family, enabled=False)
+    assert result["removed"] is True and "Family" not in await lists_by_name(hass, user)
+    assert "Family" in {lst["displayName"] for lst in graph.lists.values()}
+    # The Tasks list can't be removed: switched off it only stops syncing.
     tasks_remote = lists["Tasks"]["remote_id"]
     result = await anna.ok("doable/ms/list_sync", remote_id=tasks_remote, enabled=False)
     assert result["removed"] is False and "Tasks" in await lists_by_name(hass, user)
@@ -843,3 +866,85 @@ async def test_to_do_list_switched_off_is_not_brought_in(hass, graph):
     await hass.async_block_till_done(wait_background_tasks=True)
     costco_id = (await lists_by_name(hass, user))["Costco"]
     assert list(await local_tasks(hass, user, costco_id)) == ["Tyres"]
+
+
+async def test_repeat_and_due_changes_replace_the_task_in_to_do(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    bin_r = graph.add_task(remote_inbox, "Bin day", dueDateTime={"dateTime": "2026-12-08T00:00:00", "timeZone": "Europe/Berlin"},
+                           recurrence={"pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["tuesday"]},
+                                       "range": {"type": "noEnd", "startDate": "2026-12-08"}},
+                           categories=["Home"])
+    graph.tasks[remote_inbox][bin_r]["checklistItems"].append({"id": "C900", "displayName": "Green bin", "isChecked": False})
+    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await link(hass, user)
+    await round_(hass, user)
+    bin_day = (await local_tasks(hass, user, inbox))["Bin day"]
+
+    # A new repeat in Do-able: To Do gets a new copy with it, its step and category; the old one goes.
+    await write(hass, user, {**op("update", "task", bin_day["id"], {"recurrence": "FREQ=DAILY"}),
+                             "base": {"recurrence": "FREQ=WEEKLY;BYDAY=TU"}})
+    await round_(hass, user)
+    assert bin_r not in graph.tasks[remote_inbox]
+    assert graph.titles(remote_inbox) == ["Bin day"]
+    copy = graph.find("Bin day")[1]
+    assert copy["recurrence"]["pattern"]["type"] == "daily"
+    assert copy["dueDateTime"]["dateTime"].startswith("2026-12-08")
+    assert copy["categories"] == ["Home"]
+    assert [i["displayName"] for i in copy["checklistItems"]] == ["Green bin"]
+    local = await local_tasks(hass, user, inbox)
+    assert list(local) == ["Bin day"] and local["Bin day"]["id"] == bin_day["id"]
+    steps = await hass.data[DOMAIN].async_read("_rows_in", "steps", "task_id", [bin_day["id"]], True)
+    assert [s["title"] for s in steps] == ["Green bin"]
+
+    # Settled: nothing more is written, and a step change still reaches the new copy.
+    graph.writes.clear()
+    await round_(hass, user)
+    assert graph.writes == []
+    await write(hass, user, {**op("update", "step", steps[0]["id"], {"done": True}), "base": {"done": False}})
+    await round_(hass, user)
+    assert graph.find("Bin day")[1]["checklistItems"][0]["isChecked"] is True
+
+    # A new due date on a repeating task, even where To Do would shift it by the time zone.
+    graph.shift_repeat_due = True
+    await write(hass, user, {**op("update", "task", bin_day["id"], {"due": "2026-12-10"}), "base": {"due": "2026-12-08"}})
+    await round_(hass, user)
+    copy = graph.find("Bin day")[1]
+    assert msgraph.task_from_remote(copy, ZoneInfo("Europe/Berlin"))["due"] == "2026-12-10"
+    assert (await local_tasks(hass, user, inbox))["Bin day"]["due"] == "2026-12-10"
+    assert graph.titles(remote_inbox) == ["Bin day"]
+
+    # Turning the repeat off.
+    await write(hass, user, {**op("update", "task", bin_day["id"], {"recurrence": None}), "base": {"recurrence": "FREQ=DAILY"}})
+    await round_(hass, user)
+    assert graph.titles(remote_inbox) == ["Bin day"]
+    assert not graph.find("Bin day")[1].get("recurrence")
+    graph.writes.clear()
+    await round_(hass, user)
+    assert graph.writes == []
+
+
+async def test_one_rejected_task_does_not_stop_the_round(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    graph.add_task(remote_inbox, "Stuck")
+    graph.add_task(remote_inbox, "Fine")
+    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await link(hass, user)
+    await round_(hass, user)
+    local = await local_tasks(hass, user, inbox)
+    graph.reject_titles.add("Stuck")
+    for title in ("Stuck", "Fine"):
+        await write(hass, user, {**op("update", "task", local[title]["id"], {"important": True}), "base": {"important": False}})
+    new = new_id()
+    await write(hass, user, op("create", "task", new, {"list_id": inbox, "title": "Later", "position": "z"}))
+    result = await hass.data[MS_SYNC].async_sync_user(user)
+    assert result["status"] == "error" and result["error"] == "1 task couldn't sync with To Do in list Tasks"
+    assert graph.find("Fine")[1]["importance"] == "high"
+    assert "Later" in graph.titles(remote_inbox)
+    assert graph.find("Stuck")[1]["importance"] == "normal"
+
+    # Once To Do takes it again, the change goes through.
+    graph.reject_titles.clear()
+    await round_(hass, user)
+    assert graph.find("Stuck")[1]["importance"] == "high"
