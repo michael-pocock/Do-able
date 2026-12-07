@@ -1,9 +1,7 @@
 package com.michaelp.doable.ui.home
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -34,6 +32,7 @@ import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,7 +55,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import com.michaelp.doable.ui.dragToReorder
+import com.michaelp.doable.ui.rememberDragReorderState
 import com.michaelp.doable.DoableApp
 import com.michaelp.doable.data.GroupEntity
 import com.michaelp.doable.data.ListRow
@@ -88,9 +90,8 @@ fun homeEntries(lists: List<ListRow>, groups: List<GroupEntity>): List<HomeEntry
 
 private const val META_COLLAPSED = "collapsed_groups"
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openReorder: () -> Unit = {}) {
+fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit) {
     val repo = app.container.repo
     val lists by remember { repo.lists() }.collectAsState(initial = emptyList())
     val groups by remember { repo.groups() }.collectAsState(initial = emptyList())
@@ -98,7 +99,6 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openReorde
     val sync by app.container.sync.state.collectAsState()
     val pending by remember { repo.dao.observeOutboxSize() }.collectAsState(initial = 0)
     val userName by remember { repo.dao.observeMeta(Repository.META_USER_NAME) }.collectAsState(initial = null)
-    val myId by remember { repo.dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
     val collapsedText by remember { repo.dao.observeMeta(META_COLLAPSED) }.collectAsState(initial = null)
     val collapsed = collapsedText?.split(',')?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
 
@@ -106,11 +106,57 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openReorde
     var newGroup by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
-    var listAction by remember { mutableStateOf<Pair<ListAction, ListRow>?>(null) }
     var groupAction by remember { mutableStateOf<Pair<GroupAction, GroupEntity>?>(null) }
 
     val inbox = lists.firstOrNull { it.inboxOf != null }
     val entries = homeEntries(lists, groups)
+    val savedRows = homeRows(entries, collapsed)
+
+    // While a row is held, Home shows the order being dragged; it is saved on drop.
+    val listState = rememberLazyListState()
+    val drag = rememberDragReorderState(listState)
+    var dragRows by remember { mutableStateOf<List<HomeRow>?>(null) }
+    var dragStart by remember { mutableStateOf<List<String>>(emptyList()) }
+    val outdentPx = with(LocalDensity.current) { 48.dp.toPx() }
+    LaunchedEffect(savedRows) { if (drag.draggingKey == null) dragRows = null }
+    val rows = dragRows ?: savedRows
+
+    drag.canTarget = { dragged, target ->
+        val current = dragRows.orEmpty()
+        current.any { it.key == target } && current.any { it.key == dragged }
+    }
+    drag.onStart = { key ->
+        val groupDrag = (key as String).startsWith("g-")
+        val start = homeRows(entries, collapsed, allClosed = groupDrag)
+        dragRows = start
+        dragStart = start.map { it.key }
+    }
+    drag.onMove = { from, to ->
+        dragRows = dragRows?.let { current ->
+            val i = current.indexOfFirst { it.key == from }
+            val j = current.indexOfFirst { it.key == to }
+            if (i < 0 || j < 0) current else current.toMutableList().apply { add(j, removeAt(i)) }
+        }
+    }
+    drag.onDrop = { key, dx ->
+        val current = dragRows.orEmpty()
+        val index = current.indexOfFirst { it.key == key }
+        val moved = (current.getOrNull(index) as? HomeRow.Item)?.list
+        val target = if (moved != null) groupForSlot(current, index, outdent = dx < -outdentPx) else null
+        if (current.map { it.key } == dragStart && (moved == null || target == moved.groupId)) {
+            dragRows = null // dropped where it was
+        } else {
+            val layout = homeLayout(current, moved?.id, target)
+            app.launchIo { repo.applyHomeLayout(layout.top, layout.groups, layout.moves) }
+        }
+    }
+    // Normally the saved order replaces the dragged one as soon as it is stored; never wait long.
+    LaunchedEffect(dragRows, drag.draggingKey) {
+        if (dragRows != null && drag.draggingKey == null) {
+            kotlinx.coroutines.delay(1500)
+            dragRows = null
+        }
+    }
 
     fun toggleCollapsed(id: String) {
         val next = if (id in collapsed) collapsed - id else collapsed + id
@@ -140,8 +186,8 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openReorde
             }
         },
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-            item {
+        LazyColumn(Modifier.fillMaxSize().padding(padding), state = listState) {
+            item(key = "profile") {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -160,55 +206,68 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openReorde
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text("Reorder lists") }, onClick = { menu = false; openReorder() })
                             DropdownMenuItem(text = { Text("Sign out") }, onClick = { menu = false; confirmSignOut = true })
                         }
                     }
                 }
             }
-            item { SmartRow(Icons.Filled.WbSunny, DoableColors.MyDayIcon, "My Day", counts.myDay) { openList(ListKind.MY_DAY, null) } }
-            item { SmartRow(Icons.Outlined.StarOutline, DoableColors.Star, "Important", counts.important) { openList(ListKind.IMPORTANT, null) } }
-            item { SmartRow(Icons.Filled.CalendarMonth, DoableColors.Accent, "Planned", counts.planned) { openList(ListKind.PLANNED, null) } }
+            item(key = "my-day") { SmartRow(Icons.Filled.WbSunny, DoableColors.MyDayIcon, "My Day", counts.myDay) { openList(ListKind.MY_DAY, null) } }
+            item(key = "important") { SmartRow(Icons.Outlined.StarOutline, DoableColors.Star, "Important", counts.important) { openList(ListKind.IMPORTANT, null) } }
+            item(key = "planned") { SmartRow(Icons.Filled.CalendarMonth, DoableColors.Accent, "Planned", counts.planned) { openList(ListKind.PLANNED, null) } }
             if (inbox != null) {
-                item { SmartRow(Icons.Filled.Home, DoableColors.Muted, inbox.name, inbox.openCount) { openList(ListKind.LIST, inbox.id) } }
+                item(key = "inbox") { SmartRow(Icons.Filled.Home, DoableColors.Muted, inbox.name, inbox.openCount) { openList(ListKind.LIST, inbox.id) } }
             }
-            item { HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
-            entries.forEach { entry ->
-                when (entry) {
-                    is HomeEntry.ListEntry -> item(key = entry.list.id) {
-                        ListRowItem(entry.list, indent = false, myId = myId, onOpen = { openList(ListKind.LIST, entry.list.id) }) { action ->
-                            if (action == ListAction.Reorder) openReorder() else listAction = action to entry.list
-                        }
-                    }
-                    is HomeEntry.GroupEntry -> {
-                        val open = entry.group.id !in collapsed
-                        item(key = "g-" + entry.group.id) {
-                            GroupHeader(entry.group, open, onToggle = { toggleCollapsed(entry.group.id) }) { action ->
-                                if (action == GroupAction.Reorder) openReorder() else groupAction = action to entry.group
+            item(key = "divider") { HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) }
+            rows.forEachIndexed { index, row ->
+                item(key = row.key) {
+                    when (row) {
+                        is HomeRow.Item -> {
+                            // While dragged, the row shows the group it would join.
+                            val dragging = drag.draggingKey == row.key
+                            val indent = if (dragging) {
+                                groupForSlot(rows, index, outdent = drag.offsetX < -outdentPx) != null
+                            } else {
+                                row.groupId != null
                             }
+                            ListRowItem(
+                                row.list,
+                                indent = indent,
+                                dragging = dragging,
+                                modifier = Modifier.dragToReorder(drag, row.key),
+                                onOpen = { openList(ListKind.LIST, row.list.id) },
+                            )
                         }
-                        if (open) {
-                            items(entry.lists, key = { it.id }) { list ->
-                                ListRowItem(list, indent = true, myId = myId, onOpen = { openList(ListKind.LIST, list.id) }) { action ->
-                                    if (action == ListAction.Reorder) openReorder() else listAction = action to list
-                                }
-                            }
-                        }
+                        is HomeRow.Header -> GroupHeader(
+                            row,
+                            dragging = drag.draggingKey == row.key,
+                            modifier = Modifier.dragToReorder(drag, row.key),
+                            onToggle = { toggleCollapsed(row.group.id) },
+                        ) { action -> groupAction = action to row.group }
                     }
+                }
+            }
+            if (rows.isNotEmpty()) {
+                item(key = "hint") {
+                    Text(
+                        "Hold a list or group and drag to move it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DoableColors.Muted,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    )
                 }
             }
         }
     }
 
     if (newList) {
-        NameDialog(
+        ListDialog(
             title = "New list",
-            initial = "",
+            confirmLabel = "Create list",
             onDismiss = { newList = false },
-            onConfirm = { name ->
+            onConfirm = { name, icon, color ->
                 newList = false
                 app.launchIo {
-                    val id = repo.createList(name)
+                    val id = repo.createList(name, icon, color)
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { openList(ListKind.LIST, id) }
                 }
             },
@@ -218,35 +277,6 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openReorde
         NameDialog("New group", "", onDismiss = { newGroup = false }) { name ->
             newGroup = false
             app.launchIo { repo.createGroup(name) }
-        }
-    }
-
-    listAction?.let { (action, list) ->
-        val close = { listAction = null }
-        when (action) {
-            ListAction.Rename -> NameDialog("Rename list", list.name, onDismiss = close) { name ->
-                close()
-                app.launchIo { repo.renameList(list.id, name) }
-            }
-            ListAction.Icon -> IconDialog(list.icon, onDismiss = close) { icon ->
-                close()
-                app.launchIo { repo.setListIcon(list.id, icon) }
-            }
-            ListAction.Group -> GroupPickerDialog(groups, list.groupId, onDismiss = close, onNewGroup = { name ->
-                close()
-                app.launchIo { repo.setListGroup(list.id, repo.createGroup(name)) }
-            }) { groupId ->
-                close()
-                app.launchIo { repo.setListGroup(list.id, groupId) }
-            }
-            ListAction.Reorder -> Unit
-            ListAction.Delete -> AlertDialog(
-                onDismissRequest = close,
-                title = { Text("Delete “${list.name}”?") },
-                text = { Text(if (list.memberCount > 1) "Everyone it is shared with loses it too." else "Its tasks are deleted with it.") },
-                confirmButton = { TextButton(onClick = { close(); app.launchIo { repo.deleteList(list.id) } }) { Text("Delete") } },
-                dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
-            )
         }
     }
 
@@ -264,7 +294,6 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openReorde
                 confirmButton = { TextButton(onClick = { close(); app.launchIo { repo.deleteGroup(group.id) } }) { Text("Ungroup") } },
                 dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
             )
-            GroupAction.Reorder -> Unit
         }
     }
 
@@ -279,8 +308,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openReorde
     }
 }
 
-enum class ListAction { Rename, Icon, Group, Reorder, Delete }
-enum class GroupAction { Rename, Reorder, Ungroup }
+enum class GroupAction { Rename, Ungroup }
 
 private fun syncLabel(state: SyncEngine.State, pending: Int) = when (state) {
     SyncEngine.State.Synced -> if (pending > 0) "Syncing $pending changes" else "Synced with Home Assistant"
@@ -289,83 +317,85 @@ private fun syncLabel(state: SyncEngine.State, pending: Int) = when (state) {
     SyncEngine.State.SignInNeeded -> "Sign in again to sync"
 }
 
+/** Every count on Home ends at the same right edge. */
+private val COUNT_END = 20.dp
+
 @Composable
 private fun SmartRow(icon: ImageVector, tint: Color, label: String, count: Int, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick).padding(horizontal = 20.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick).padding(start = 20.dp, end = COUNT_END),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Icon(icon, null, tint = tint)
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-        if (count > 0) Text("$count", color = DoableColors.Muted, style = MaterialTheme.typography.bodyMedium)
+        Count(count)
     }
 }
 
-/** A list's icon: its emoji, or the default list symbol. */
 @Composable
-fun ListIcon(icon: String?, shared: Boolean) {
+private fun Count(count: Int) {
+    if (count > 0) Text("$count", color = DoableColors.Muted, style = MaterialTheme.typography.bodyMedium)
+}
+
+/** A list's icon: its emoji, or the default list symbol in the list's colour. */
+@Composable
+fun ListIcon(icon: String?, shared: Boolean, color: String? = null) {
     Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
         if (!icon.isNullOrBlank()) {
             Text(icon, style = MaterialTheme.typography.titleLarge)
         } else {
-            Icon(Icons.AutoMirrored.Filled.List, null, tint = if (shared) DoableColors.Shared else DoableColors.Accent)
+            Icon(
+                Icons.AutoMirrored.Filled.List,
+                null,
+                tint = listColor(color) ?: if (shared) DoableColors.Shared else DoableColors.Accent,
+            )
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ListRowItem(list: ListRow, indent: Boolean, myId: String?, onOpen: () -> Unit, onAction: (ListAction) -> Unit) {
+private fun ListRowItem(list: ListRow, indent: Boolean, dragging: Boolean, modifier: Modifier, onOpen: () -> Unit) {
     val shared = list.memberCount > 1
-    var menu by remember { mutableStateOf(false) }
-    Box {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                .combinedClickable(onClick = onOpen, onLongClick = { menu = true }, onLongClickLabel = "List options")
-                .padding(start = if (indent) 44.dp else 20.dp, end = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            ListIcon(list.icon, shared)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
+            .heightIn(min = 52.dp)
+            .clickable(onClick = onOpen)
+            .padding(start = if (indent) 44.dp else 20.dp, end = COUNT_END),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ListIcon(list.icon, shared, list.color)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Text(list.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
-            if (shared) Icon(Icons.Filled.Group, "Shared", tint = DoableColors.Muted, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.weight(1f))
-            if (list.openCount > 0) Text("${list.openCount}", color = DoableColors.Muted, style = MaterialTheme.typography.bodyMedium)
-        }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("Rename list") }, onClick = { menu = false; onAction(ListAction.Rename) })
-            DropdownMenuItem(text = { Text("Change icon") }, onClick = { menu = false; onAction(ListAction.Icon) })
-            DropdownMenuItem(text = { Text(if (list.groupId == null) "Add to group" else "Move to group") }, onClick = { menu = false; onAction(ListAction.Group) })
-            DropdownMenuItem(text = { Text("Reorder lists") }, onClick = { menu = false; onAction(ListAction.Reorder) })
-            if (list.ownerId == myId) {
-                DropdownMenuItem(
-                    text = { Text("Delete list", color = MaterialTheme.colorScheme.error) },
-                    onClick = { menu = false; onAction(ListAction.Delete) },
-                )
+            if (shared) {
+                Spacer(Modifier.width(8.dp))
+                Icon(Icons.Filled.Group, "Shared", tint = DoableColors.Muted, modifier = Modifier.size(18.dp))
             }
         }
+        Count(list.openCount)
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GroupHeader(group: GroupEntity, open: Boolean, onToggle: () -> Unit, onAction: (GroupAction) -> Unit) {
+private fun GroupHeader(row: HomeRow.Header, dragging: Boolean, modifier: Modifier, onToggle: () -> Unit, onAction: (GroupAction) -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    Box {
+    Box(modifier.background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 52.dp)
-                .combinedClickable(onClick = onToggle, onLongClick = { menu = true }, onLongClickLabel = "Group options")
+                .clickable(onClick = onToggle)
                 .padding(start = 20.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(group.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text(row.group.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (!row.open) Count(row.openCount)
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Group options") }
-            Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, if (open) "Collapse" else "Expand", modifier = Modifier.padding(end = 12.dp))
+            Icon(if (row.open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, if (row.open) "Collapse" else "Expand", modifier = Modifier.padding(end = 12.dp))
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text("Rename group") }, onClick = { menu = false; onAction(GroupAction.Rename) })
-            DropdownMenuItem(text = { Text("Reorder lists") }, onClick = { menu = false; onAction(GroupAction.Reorder) })
             DropdownMenuItem(text = { Text("Ungroup lists") }, onClick = { menu = false; onAction(GroupAction.Ungroup) })
         }
     }
@@ -380,44 +410,5 @@ fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, onConfirm:
         text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }) },
         confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { onConfirm(name.trim()) }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-}
-
-@Composable
-private fun GroupPickerDialog(
-    groups: List<GroupEntity>,
-    current: String?,
-    onDismiss: () -> Unit,
-    onNewGroup: (String) -> Unit,
-    onPick: (String?) -> Unit,
-) {
-    var naming by remember { mutableStateOf(false) }
-    if (naming) {
-        NameDialog("New group", "", onDismiss = onDismiss, onConfirm = onNewGroup)
-        return
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Move to group") },
-        text = {
-            Column {
-                groups.forEach { g ->
-                    Text(
-                        g.name,
-                        fontWeight = if (g.id == current) FontWeight.Bold else null,
-                        modifier = Modifier.fillMaxWidth().clickable { onPick(g.id) }.padding(vertical = 12.dp),
-                    )
-                }
-                if (current != null) {
-                    Text("No group", modifier = Modifier.fillMaxWidth().clickable { onPick(null) }.padding(vertical = 12.dp))
-                }
-                Text(
-                    "New group…",
-                    color = DoableColors.Accent,
-                    modifier = Modifier.fillMaxWidth().clickable { naming = true }.padding(vertical = 12.dp),
-                )
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }

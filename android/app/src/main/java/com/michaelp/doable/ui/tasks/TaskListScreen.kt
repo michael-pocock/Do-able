@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -56,9 +57,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
@@ -67,7 +70,12 @@ import com.michaelp.doable.DoableApp
 import com.michaelp.doable.data.Repository
 import com.michaelp.doable.data.TaskRow
 import com.michaelp.doable.ui.Format
-import com.michaelp.doable.ui.home.NameDialog
+import com.michaelp.doable.ui.dragToReorder
+import com.michaelp.doable.ui.home.GroupPickerDialog
+import com.michaelp.doable.ui.home.ListDialog
+import com.michaelp.doable.ui.home.listColor
+import com.michaelp.doable.ui.rememberDragReorderState
+import kotlinx.coroutines.launch
 import com.michaelp.doable.ui.theme.DoableColors
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -85,6 +93,7 @@ fun TaskListScreen(
     back: () -> Unit,
     openTask: (String) -> Unit,
     openShare: (String) -> Unit = {},
+    openList: (String) -> Unit = {},
 ) {
     val repo = app.container.repo
     val dao = repo.dao
@@ -106,7 +115,12 @@ fun TaskListScreen(
             ListKind.SEARCH -> if (query.isBlank()) flowOf(emptyList()) else dao.search("%" + query.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", today)
         }
     }
-    val tasks by tasksFlow.collectAsState(initial = emptyList())
+    val allTasks by tasksFlow.collectAsState(initial = emptyList())
+    val sort = if (kind == ListKind.LIST) pref?.sort else null
+    val tasks = sortTasks(allTasks, sort)
+    val groups by remember { repo.groups() }.collectAsState(initial = emptyList())
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val title = when (kind) {
         ListKind.MY_DAY -> "My Day"
@@ -115,7 +129,10 @@ fun TaskListScreen(
         ListKind.LIST -> list?.name ?: ""
         ListKind.SEARCH -> "Search"
     }
+    val listTint = if (kind == ListKind.LIST) listColor(list?.color) else null
+    val onTint = if (listTint != null) Color.White else MaterialTheme.colorScheme.onSurface
     val tint = when {
+        listTint != null -> listTint
         kind == ListKind.MY_DAY -> DoableColors.MyDayTint
         shared -> DoableColors.SharedTint
         else -> MaterialTheme.colorScheme.surfaceContainerLow
@@ -126,7 +143,40 @@ fun TaskListScreen(
     var menu by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmLeave by remember { mutableStateOf(false) }
+    var pickGroup by remember { mutableStateOf(false) }
+    var pickSort by remember { mutableStateOf(false) }
+    val isInbox = list?.inboxOf != null
+    val isOwner = list?.ownerId == myId
+    val groupId = pref?.groupId
     val snackbar = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+    val drag = rememberDragReorderState(listState)
+    var dragOrder by remember { mutableStateOf<List<String>?>(null) }
+    drag.canTarget = { _, target -> dragOrder?.contains(target) == true }
+    drag.onStart = { dragOrder = tasks.filter { !it.done }.map { it.id } }
+    drag.onMove = { from, to ->
+        dragOrder = dragOrder?.toMutableList()?.apply {
+            val i = indexOf(from)
+            val j = indexOf(to)
+            if (i >= 0 && j >= 0) add(j, removeAt(i))
+        }
+    }
+    drag.onDrop = { key, _ ->
+        val order = dragOrder.orEmpty()
+        val byId = tasks.associateBy { it.id }
+        if (order == tasks.filter { !it.done }.map { it.id }) {
+            dragOrder = null
+        } else {
+            app.launchIo { repo.moveTaskTo(order.mapNotNull { id -> byId[id]?.let { id to it.position } }, key as String) }
+        }
+    }
+    LaunchedEffect(dragOrder, drag.draggingKey) {
+        if (dragOrder != null && drag.draggingKey == null) {
+            kotlinx.coroutines.delay(1500)
+            dragOrder = null
+        }
+    }
 
     // Changes the server kept instead of ours.
     val notice by remember { dao.observeNotice() }.collectAsState(initial = null)
@@ -144,7 +194,11 @@ fun TaskListScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = tint),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = tint,
+                    navigationIconContentColor = onTint,
+                    actionIconContentColor = onTint,
+                ),
                 navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 title = {
                     if (kind == ListKind.SEARCH) {
@@ -164,21 +218,47 @@ fun TaskListScreen(
                 actions = {
                     if (kind == ListKind.LIST && list != null && list?.inboxOf == null) {
                         IconButton(onClick = { openShare(listId!!) }) {
-                            Icon(Icons.Filled.PersonAdd, if (shared) "Sharing" else "Share list", tint = if (shared) DoableColors.Shared else LocalContentColor.current)
+                            Icon(Icons.Filled.PersonAdd, if (shared) "Sharing" else "Share list", tint = if (shared && listTint == null) DoableColors.Shared else LocalContentColor.current)
                         }
                     }
                     if (kind == ListKind.LIST && list != null) {
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "List options") }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text(if (showCompleted) "Hide completed tasks" else "Show completed tasks") },
-                                    onClick = { menu = false; app.launchIo { repo.setShowCompleted(listId!!, !showCompleted) } },
-                                )
-                                if (list?.inboxOf == null) {
-                                    DropdownMenuItem(text = { Text("Rename list") }, onClick = { menu = false; rename = true })
-                                    if (list?.ownerId == myId) {
-                                        DropdownMenuItem(text = { Text("Delete list") }, onClick = { menu = false; confirmDelete = true })
+                                if (!isInbox) {
+                                    MenuItem("Rename list") { menu = false; rename = true }
+                                    MenuItem(if (groupId == null) "Add to group" else "Move to group") { menu = false; pickGroup = true }
+                                    MenuItem(if (shared) "Sharing" else "Share list") { menu = false; openShare(listId!!) }
+                                }
+                                MenuItem("Sort by") { menu = false; pickSort = true }
+                                MenuItem("Reorder tasks") {
+                                    menu = false
+                                    app.launchIo { repo.setSort(listId!!, null) }
+                                    scope.launch { snackbar.showSnackbar("Hold a task and drag it to move it.") }
+                                }
+                                MenuItem(if (showCompleted) "Hide completed tasks" else "Show completed tasks") {
+                                    menu = false
+                                    app.launchIo { repo.setShowCompleted(listId!!, !showCompleted) }
+                                }
+                                MenuItem("Send a copy") { menu = false; sendCopy(context, title, tasks) }
+                                if (!isInbox) {
+                                    MenuItem("Duplicate list") {
+                                        menu = false
+                                        app.launchIo {
+                                            val copy = repo.duplicateList(listId!!) ?: return@launchIo
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { openList(copy) }
+                                        }
+                                    }
+                                    if (isOwner) {
+                                        DropdownMenuItem(
+                                            text = { Text("Delete list", color = MaterialTheme.colorScheme.error) },
+                                            onClick = { menu = false; confirmDelete = true },
+                                        )
+                                    } else {
+                                        DropdownMenuItem(
+                                            text = { Text("Leave list", color = MaterialTheme.colorScheme.error) },
+                                            onClick = { menu = false; confirmLeave = true },
+                                        )
                                     }
                                 }
                             }
@@ -202,17 +282,30 @@ fun TaskListScreen(
             }
         },
     ) { padding ->
-        val open = tasks.filter { !it.done }
+        val savedOpen = tasks.filter { !it.done }
         val done = tasks.filter { it.done }
+        val open = dragOrder?.let { order -> order.mapNotNull { id -> savedOpen.firstOrNull { it.id == id } } + savedOpen.filter { it.id !in order } } ?: savedOpen
+        LaunchedEffect(savedOpen.map { it.id to it.position }) { if (drag.draggingKey == null) dragOrder = null }
         LazyColumn(
             Modifier.fillMaxSize().padding(padding),
+            state = listState,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (kind != ListKind.SEARCH) {
                 item {
                     Column(Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
-                        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            (list?.icon?.let { "$it " } ?: "") + title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (listTint != null) Color.White else Color.Unspecified,
+                        )
+                        sortLabel(sort)?.let { label ->
+                            TextButton(onClick = { app.launchIo { repo.setSort(listId!!, null) } }) {
+                                Text("Sorted by $label  ✕", color = onTint)
+                            }
+                        }
                         if (kind == ListKind.MY_DAY) {
                             Text(Format.longDate(LocalDate.parse(today)), color = DoableColors.Muted)
                         }
@@ -225,15 +318,18 @@ fun TaskListScreen(
                     items(rows, key = { it.id }) { TaskCard(app, it, showList, openTask) }
                 }
             } else {
-                items(open, key = { it.id }) { TaskCard(app, it, showList, openTask) }
+                val canDrag = kind == ListKind.LIST && sort == null
+                items(open, key = { it.id }) { task ->
+                    TaskCard(app, task, showList, openTask, Modifier.dragToReorder(drag, task.id, enabled = canDrag))
+                }
                 if (done.isNotEmpty() && (showCompleted || kind != ListKind.LIST)) {
                     item(key = "completed") {
                         Row(
                             Modifier.clickable { completedOpen = !completedOpen }.padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(if (completedOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
-                            Text("Completed ${done.size}", fontWeight = FontWeight.SemiBold)
+                            Icon(if (completedOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = onTint)
+                            Text("Completed ${done.size}", fontWeight = FontWeight.SemiBold, color = onTint)
                         }
                     }
                     if (completedOpen) items(done, key = { it.id }) { TaskCard(app, it, showList, openTask) }
@@ -243,10 +339,66 @@ fun TaskListScreen(
     }
 
     if (rename && list != null) {
-        NameDialog("Rename list", list!!.name, onDismiss = { rename = false }) { name ->
+        ListDialog(
+            title = "Rename list",
+            confirmLabel = "Save",
+            initialName = list!!.name,
+            initialIcon = list!!.icon,
+            initialColor = list!!.color,
+            onDismiss = { rename = false },
+        ) { name, icon, color ->
             rename = false
-            app.launchIo { repo.renameList(listId!!, name) }
+            app.launchIo { repo.updateList(listId!!, name, icon, color) }
         }
+    }
+    if (pickGroup) {
+        GroupPickerDialog(groups, groupId, onDismiss = { pickGroup = false }, onNewGroup = { name ->
+            pickGroup = false
+            app.launchIo { repo.setListGroup(listId!!, repo.createGroup(name)) }
+        }) { g ->
+            pickGroup = false
+            app.launchIo { repo.setListGroup(listId!!, g) }
+        }
+    }
+    if (pickSort) {
+        AlertDialog(
+            onDismissRequest = { pickSort = false },
+            title = { Text("Sort by") },
+            text = {
+                Column {
+                    SORTS.forEach { (key, label) ->
+                        Text(
+                            label,
+                            fontWeight = if (key == sort) FontWeight.Bold else null,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                pickSort = false
+                                app.launchIo { repo.setSort(listId!!, key) }
+                            }.padding(vertical = 12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { pickSort = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmLeave) {
+        AlertDialog(
+            onDismissRequest = { confirmLeave = false },
+            title = { Text("Leave “${list?.name}”?") },
+            text = { Text("The list and its tasks disappear from your lists. The owner can share it with you again.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLeave = false
+                    scope.launch {
+                        val ok = runCatching {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.container.sync.leave(listId!!) }
+                        }.isSuccess
+                        if (ok) back() else snackbar.showSnackbar("Connect to Home Assistant to leave this list.")
+                    }
+                }) { Text("Leave") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Cancel") } },
+        )
     }
     if (confirmDelete) {
         AlertDialog(
@@ -262,6 +414,46 @@ fun TaskListScreen(
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
     }
+}
+
+/** Sort options of a list; null (not listed) is the person's own order. */
+val SORTS = listOf(
+    "importance" to "Importance",
+    "due" to "Due date",
+    "my_day" to "Added to My Day",
+    "alpha" to "Alphabetically",
+    "created" to "Creation date",
+)
+
+fun sortLabel(sort: String?): String? = SORTS.firstOrNull { it.first == sort }?.second
+
+/** Sorts tasks for display; ties keep the person's own order. */
+fun sortTasks(tasks: List<TaskRow>, sort: String?): List<TaskRow> = when (sort) {
+    "importance" -> tasks.sortedBy { !it.important }
+    "due" -> tasks.sortedWith(compareBy<TaskRow> { it.due == null }.thenBy { it.due ?: "" })
+    "my_day" -> tasks.sortedBy { !it.inMyDay }
+    "alpha" -> tasks.sortedBy { it.title.lowercase() }
+    "created" -> tasks.sortedByDescending { it.createdAt }
+    else -> tasks
+}
+
+/** The list as plain text, for the share sheet. */
+fun listAsText(title: String, tasks: List<TaskRow>): String = buildString {
+    append(title)
+    tasks.filter { !it.done }.forEach { append("\n◯ ").append(it.title) }
+    val done = tasks.filter { it.done }
+    if (done.isNotEmpty()) {
+        append("\n\nCompleted")
+        done.forEach { append("\n✓ ").append(it.title) }
+    }
+}
+
+private fun sendCopy(context: android.content.Context, title: String, tasks: List<TaskRow>) {
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+        .putExtra(android.content.Intent.EXTRA_TEXT, listAsText(title, tasks))
+    context.startActivity(android.content.Intent.createChooser(send, "Send a copy"))
 }
 
 private fun plannedGroups(rows: List<TaskRow>, today: LocalDate): List<Pair<String, List<TaskRow>>> {
@@ -303,9 +495,9 @@ fun CheckCircle(done: Boolean, onToggle: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TaskCard(app: DoableApp, task: TaskRow, showList: Boolean, openTask: (String) -> Unit) {
+private fun TaskCard(app: DoableApp, task: TaskRow, showList: Boolean, openTask: (String) -> Unit, modifier: Modifier = Modifier) {
     val repo = app.container.repo
-    Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp, modifier = modifier.fillMaxWidth()) {
         Row(
             Modifier.clickable { openTask(task.id) }.padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -374,4 +566,9 @@ private fun AddTaskBar(tint: Color, onAdd: (String) -> Unit) {
             )
         }
     }
+}
+
+@Composable
+private fun MenuItem(label: String, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(label) }, onClick = onClick)
 }

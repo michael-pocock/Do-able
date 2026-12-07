@@ -32,6 +32,7 @@ All commands need a logged-in HA user and only ever return lists that user is a 
 | `doable/subscribe` | optional `since_rev` | Result `{rev}`, then events shaped like `doable/changes` |
 | `doable/mutate` | `client_id`, `ops[]` | `results[]` (`applied`, `conflict` with `fields` and `current`, or `error`), `rev` |
 | `doable/share` | `list_id`, `user_ids` (all members besides the owner), optional `expose_entity` | `members`, `rev` |
+| `doable/leave` | `list_id` (a member leaves a list shared with them; not the owner) | `list_id`, `rev` |
 | `doable/users` | | `users[]` with `id`, `name` |
 | `doable/settings` | optional `values` | `settings` |
 

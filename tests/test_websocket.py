@@ -220,3 +220,28 @@ async def test_groups_over_websocket(hass, setup, make_client):
     assert (await ben.ok("doable/bootstrap"))["groups"] == []
     (res,) = await ben.mutate({"op": "update", "entity": "group", "id": group, "values": {"name": "x"}})
     assert res["error"] == "not_found"
+
+
+async def test_leave_list(hass, setup, make_client):
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    eve = await make_client("Eve")
+    for c in (anna, ben, eve):
+        await c.ok("doable/bootstrap")
+    list_id = await make_list(anna)
+    await anna.ok("doable/share", list_id=list_id, user_ids=[ben.user.id])
+
+    # A stranger cannot leave (or learn about) the list; the owner cannot leave it.
+    msg = await eve.call("doable/leave", list_id=list_id)
+    assert msg["error"]["code"] == "not_found"
+    msg = await anna.call("doable/leave", list_id=list_id)
+    assert msg["error"]["code"] == "owner"
+
+    rev = (await ben.ok("doable/bootstrap"))["rev"]
+    await ben.ok("doable/leave", list_id=list_id)
+    changes = await ben.ok("doable/changes", since_rev=rev)
+    assert changes["revoked"] == [list_id]
+    boot = await ben.ok("doable/bootstrap")
+    assert list_id not in {lst["id"] for lst in boot["lists"]}
+    members = (await anna.ok("doable/bootstrap"))["members"]
+    assert ben.user.id not in {m["user_id"] for m in members if m["list_id"] == list_id}

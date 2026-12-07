@@ -31,18 +31,118 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
 
     // -- lists ---------------------------------------------------------------
 
-    suspend fun createList(name: String): String {
+    suspend fun createList(name: String, icon: String? = null, color: String? = null): String {
         val id = UUID.randomUUID().toString()
         val me = userId() ?: ""
         db.withTransaction {
-            dao.upsertLists(listOf(ListEntity(id = id, name = name, ownerId = me, createdAt = now())))
+            dao.upsertLists(listOf(ListEntity(id = id, name = name, icon = icon, color = color, ownerId = me, createdAt = now())))
             dao.upsertMembers(listOf(MemberEntity(listId = id, userId = me, role = "owner")))
-            val position = Positions.after(dao.lastListPosition())
+            val position = Positions.after(topLevelLast())
             dao.upsertListPrefs(listOf(ListPrefEntity(listId = id, position = position)))
-            queue("list", "create", id, mapOf("name" to str(name)))
+            val values = buildMap {
+                put("name", str(name))
+                if (icon != null) put("icon", str(icon))
+                if (color != null) put("color", str(color))
+            }
+            queue("list", "create", id, values)
             queue("list_pref", "create", id, mapOf("position" to str(position)))
         }
         return id
+    }
+
+    /** Changes a list's name, emoji and colour together (the Rename dialog). */
+    suspend fun updateList(id: String, name: String, icon: String?, color: String?) = db.withTransaction {
+        val current = dao.list(id) ?: return@withTransaction
+        val values = buildMap<String, JsonElement> {
+            if (current.name != name) put("name", str(name))
+            if (current.icon != icon) put("icon", icon?.let(::str) ?: JsonNull)
+            if (current.color != color) put("color", color?.let(::str) ?: JsonNull)
+        }
+        if (values.isEmpty()) return@withTransaction
+        val base = buildMap<String, JsonElement> {
+            if ("name" in values) put("name", str(current.name))
+            if ("icon" in values) put("icon", current.icon?.let(::str) ?: JsonNull)
+            if ("color" in values) put("color", current.color?.let(::str) ?: JsonNull)
+        }
+        dao.upsertLists(listOf(current.copy(name = name, icon = icon, color = color)))
+        queue("list", "update", id, values, base)
+    }
+
+    /** A new list of mine with the same name, emoji, colour and tasks (open and done, with steps). */
+    suspend fun duplicateList(id: String): String? {
+        val source = dao.list(id) ?: return null
+        val newId = createList(source.name + " copy", source.icon, source.color)
+        db.withTransaction {
+            val me = userId()
+            for (t in dao.tasksOfList(id)) {
+                val taskId = UUID.randomUUID().toString()
+                dao.upsertTasks(listOf(t.copy(id = taskId, listId = newId, createdAt = now(), createdBy = me, rev = 0)))
+                val values = buildMap {
+                    put("list_id", str(newId))
+                    put("title", str(t.title))
+                    put("position", str(t.position))
+                    if (t.notes.isNotEmpty()) put("notes", str(t.notes))
+                    if (t.important) put("important", JsonPrimitive(true))
+                    t.due?.let { put("due", str(it)) }
+                    t.recurrence?.let { put("recurrence", str(it)) }
+                    t.completedAt?.let { put("completed_at", str(it)) }
+                }
+                queue("task", "create", taskId, values)
+                for (st in dao.stepsOfTask(t.id)) {
+                    val stepId = UUID.randomUUID().toString()
+                    dao.upsertSteps(listOf(st.copy(id = stepId, taskId = taskId, rev = 0)))
+                    queue(
+                        "step", "create", stepId,
+                        mapOf("task_id" to str(taskId), "title" to str(st.title), "position" to str(st.position), "done" to JsonPrimitive(st.done)),
+                    )
+                }
+            }
+        }
+        return newId
+    }
+
+    /** How a list's tasks are sorted for me: null is my own order. */
+    suspend fun setSort(listId: String, sort: String?) = db.withTransaction {
+        val current = dao.listPref(listId) ?: ListPrefEntity(listId = listId)
+        if (current.sort == sort && !current.deleted) return@withTransaction
+        dao.upsertListPrefs(listOf(current.copy(sort = sort, deleted = false)))
+        queue("list_pref", "update", listId, mapOf("sort" to (sort?.let(::str) ?: JsonNull)))
+    }
+
+    /** Saves Home after a drag: moves between groups first, then the order of each container. */
+    suspend fun applyHomeLayout(top: List<OrderItem>, groups: Map<String, List<OrderItem>>, moves: Map<String, String?>) =
+        db.withTransaction {
+            for ((listId, groupId) in moves) {
+                val current = dao.listPref(listId) ?: ListPrefEntity(listId = listId)
+                dao.upsertListPrefs(listOf(current.copy(groupId = groupId, deleted = false)))
+                queue("list_pref", "update", listId, mapOf("group_id" to (groupId?.let(::str) ?: JsonNull)))
+            }
+            reorder(top)
+            groups.values.forEach { reorder(it) }
+        }
+
+    /**
+     * A task was dragged to a new place among [ordered] (the open tasks, top to bottom).
+     * It gets a position between its new neighbours; if they are out of order, the list is renumbered.
+     */
+    suspend fun moveTaskTo(ordered: List<Pair<String, String>>, movedId: String) = db.withTransaction {
+        val i = ordered.indexOfFirst { it.first == movedId }
+        if (i < 0) return@withTransaction
+        val prev = ordered.getOrNull(i - 1)?.second?.takeIf { it.isNotEmpty() }
+        val next = ordered.getOrNull(i + 1)?.second?.takeIf { it.isNotEmpty() }
+        val prevMissing = i > 0 && prev == null
+        val nextMissing = i < ordered.lastIndex && next == null
+        if (!prevMissing && !nextMissing && (prev == null || next == null || prev < next)) {
+            updateTask(movedId, mapOf("position" to str(Positions.between(prev, next))))
+            return@withTransaction
+        }
+        var last: String? = null
+        for ((id, position) in ordered) {
+            val keep = position.takeIf { it.isNotEmpty() && (last == null || it > last!!) }
+            val p = keep ?: Positions.after(last)
+            last = p
+            if (p != position) updateTask(id, mapOf("position" to str(p)))
+        }
     }
 
     suspend fun renameList(id: String, name: String) = db.withTransaction {
@@ -56,13 +156,6 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         val current = dao.list(id) ?: return@withTransaction
         dao.upsertLists(listOf(current.copy(deleted = true)))
         queue("list", "delete", id, emptyMap())
-    }
-
-    suspend fun setListIcon(id: String, icon: String?) = db.withTransaction {
-        val current = dao.list(id) ?: return@withTransaction
-        if (current.icon == icon) return@withTransaction
-        dao.upsertLists(listOf(current.copy(icon = icon)))
-        queue("list", "update", id, mapOf("icon" to (icon?.let(::str) ?: JsonNull)))
     }
 
     /** Puts a list into a group (or back to the top level with null), at the end. */

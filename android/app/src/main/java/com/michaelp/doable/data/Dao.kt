@@ -184,6 +184,12 @@ interface DoableDao {
     @Query("SELECT MAX(position) FROM list_prefs WHERE group_id = :groupId AND deleted = 0")
     suspend fun lastPositionInGroup(groupId: String): String?
 
+    @Query("SELECT * FROM tasks WHERE list_id = :listId AND deleted = 0 ORDER BY position, id")
+    suspend fun tasksOfList(listId: String): List<TaskEntity>
+
+    @Query("SELECT * FROM steps WHERE task_id = :taskId AND deleted = 0 ORDER BY position, id")
+    suspend fun stepsOfTask(taskId: String): List<StepEntity>
+
     @Query("SELECT id FROM tasks WHERE list_id = :listId")
     suspend fun taskIds(listId: String): List<String>
 

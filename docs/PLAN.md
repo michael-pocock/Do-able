@@ -72,6 +72,8 @@ The app holds three kinds of list side by side in one list drawer, each marked w
 - **Linked lists:** pick any existing HA `todo` entity to show in the app. Features the source cannot store (steps, reminders, repeat, star) are hidden for that list. Linked lists are never copied into Do-able's database.
 - **Who can be added:** Home Assistant users only. Guests without an HA account are out of scope for now (decided 7 Dec 2026).
 - **Sharing from the app:** the list's share button opens the Share screen. The owner adds or removes Home Assistant people and turns the HA to-do entity on or off. Sharing needs a connection (it goes straight to `doable/share`, not the outbox), because other people see it at once. Shared lists are exposed to HA by default when first shared. Members see who has the list.
+- **Leaving:** a member can leave a shared list from the list's menu (`doable/leave`, needs a connection). The owner deletes the list instead.
+- **Home and list menus (app):** on Home, hold a list or group and drag to move it; a list dropped under a group's header or between its lists joins that group, and one dropped after a group's last list can be pulled left to stay outside it. Group headers have a menu (rename, ungroup). Everything else about a list is in the list's own menu: rename (title, emoji and colour together), move to group, share, sort by, reorder tasks (hold and drag), send a copy, duplicate, delete or leave. List colour is the list's shared `color` (one of blue, purple, pink, red, green, teal, grey); an emoji typed at the start of a title becomes the list's icon.
 - **Backup:** Do-able lists are in HA backups; local lists only in Android's own phone backup, which the app opts into.
 
 ## Architecture
@@ -150,6 +152,7 @@ The app talks to HA over HA's own websocket connection, using custom commands re
 | `doable/subscribe` | nothing | A live stream: one event per change the user may see, with its `rev` |
 | `doable/mutate` | `client_id`, a list of ops (create, update, delete) with base values | Per op: `applied` with new `rev`, or `conflict` with the server's current values |
 | `doable/share` | `list_id`, `user_ids` (the full set of members besides the owner; owner only), optional `expose_entity` | The updated member list |
+| `doable/leave` | `list_id` (a member removes themselves; the owner deletes the list instead) | `list_id`, `rev`; the member gets a `revoked` event |
 | `doable/users` | nothing | HA users who can be added to lists (people, not system users) |
 | `doable/settings` | key and value (or nothing, to read) | The user's settings |
 | `POST /api/doable/files` | multipart file, `task_id` | Attachment record (25 MB limit) |

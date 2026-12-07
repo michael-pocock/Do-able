@@ -1,4 +1,4 @@
-"""Websocket commands: doable/bootstrap, changes, subscribe, mutate, share, users, settings."""
+"""Websocket commands: doable/bootstrap, changes, subscribe, mutate, share, leave, users, settings."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_subscribe,
         ws_mutate,
         ws_share,
+        ws_leave,
         ws_users,
         ws_settings,
     ):
@@ -149,6 +150,19 @@ async def ws_share(hass, connection, msg) -> None:
         result = await _store(hass).async_write(
             "share", user_id, msg["list_id"], msg["user_ids"], msg.get("expose_entity")
         )
+    except OpError as err:
+        _error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "doable/leave", vol.Required("list_id"): str})
+@websocket_api.async_response
+async def ws_leave(hass, connection, msg) -> None:
+    """Leave a list someone else shared with you."""
+    user_id = _user_id(connection)
+    try:
+        result = await _store(hass).async_write("leave", user_id, msg["list_id"])
     except OpError as err:
         _error(connection, msg["id"], err)
         return
