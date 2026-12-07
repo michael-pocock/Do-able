@@ -29,3 +29,6 @@ CONF_MS_TENANT = "ms_tenant"
 
 # hass.data key of the Microsoft To Do sync manager.
 MS_SYNC = f"{DOMAIN}_ms_sync"
+
+# The recycle bin shows at most this many deleted tasks of a list.
+MAX_BIN_TASKS = 500

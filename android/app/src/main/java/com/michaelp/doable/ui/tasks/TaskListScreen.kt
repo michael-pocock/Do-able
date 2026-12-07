@@ -93,6 +93,7 @@ fun TaskListScreen(
     back: () -> Unit,
     openTask: (String) -> Unit,
     openShare: (String) -> Unit = {},
+    openBin: (String) -> Unit = {},
     openList: (String) -> Unit = {},
 ) {
     val repo = app.container.repo
@@ -241,6 +242,7 @@ fun TaskListScreen(
                                     app.launchIo { repo.setShowCompleted(listId!!, !showCompleted) }
                                 }
                                 MenuItem("Send a copy") { menu = false; sendCopy(context, title, tasks) }
+                                MenuItem("Recycle bin") { menu = false; openBin(listId!!) }
                                 if (!isInbox) {
                                     MenuItem("Duplicate list") {
                                         menu = false

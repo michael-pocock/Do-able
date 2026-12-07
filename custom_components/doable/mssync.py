@@ -277,6 +277,18 @@ class MsSync:
         rnd = _Round()
         new_pairs: list[tuple[str, str, str]] = []
 
+        def display(lst: dict[str, Any]) -> str:
+            return msgraph.list_display_name(lst["icon"], lst["name"])
+
+        # Lists synced before icons were split out kept To Do's emoji in the name: move it to the icon.
+        for lst in local.values():
+            if lst["deleted"] or lst["inbox_of"] is not None or lst["icon"]:
+                continue
+            icon, name = msgraph.split_list_name(lst["name"])
+            if icon:
+                rnd.op("", "update", "list", lst["id"], {"icon": icon, "name": name}, {"name": lst["name"]})
+                lst["icon"], lst["name"] = icon, name
+
         for pair in pairs:
             lst = local.get(pair["list_id"])
             r = remote.get(pair["remote_id"])
@@ -286,12 +298,20 @@ class MsSync:
                 continue
             name = pair["name"]
             if lst["inbox_of"] is None:
+                # Icon and name compare as To Do shows them: one name with the emoji in front.
                 merged, to_local, to_remote = msgraph.merge(
-                    ("name",), {"name": pair["name"]}, {"name": lst["name"]}, {"name": r["displayName"]}
+                    ("name",),
+                    {"name": msgraph.norm_list_name(pair["name"])},
+                    {"name": display(lst)},
+                    {"name": msgraph.norm_list_name(r["displayName"])},
                 )
                 name = merged["name"]
                 if to_local:
-                    rnd.op("", "update", "list", lst["id"], {"name": name}, {"name": lst["name"]})
+                    icon, plain = msgraph.split_list_name(name)
+                    values: dict[str, Any] = {"name": plain[:200] or "Untitled list"}
+                    if icon != lst["icon"]:
+                        values["icon"] = icon
+                    rnd.op("", "update", "list", lst["id"], values, {"name": lst["name"]})
                 if to_remote:
                     await client.request("PATCH", f"/me/todo/lists/{r['id']}", {"displayName": name})
             if name != pair["name"]:
@@ -312,18 +332,22 @@ class MsSync:
                 new_pairs.append((inbox_id, r["id"], r["displayName"]))
                 paired_local.add(inbox_id)
                 continue
-            match = next((lst for lst in free_local if lst["name"].casefold() == r["displayName"].casefold()), None)
+            icon, plain = msgraph.split_list_name(r["displayName"])
+            match = next((lst for lst in free_local if lst["name"].casefold() == plain.casefold()), None)
             if match is not None:
                 free_local.remove(match)
-                new_pairs.append((match["id"], r["id"], match["name"]))
+                new_pairs.append((match["id"], r["id"], display(match)))
                 continue
             list_id = str(uuid.uuid4())
-            rnd.op("", "create", "list", list_id, {"name": r["displayName"][:200] or "Untitled list"})
-            new_pairs.append((list_id, r["id"], r["displayName"]))
+            values = {"name": plain[:200] or "Untitled list"}
+            if icon:
+                values["icon"] = icon
+            rnd.op("", "create", "list", list_id, values)
+            new_pairs.append((list_id, r["id"], msgraph.list_display_name(icon, plain)))
 
         for lst in free_local:
-            created = await client.request("POST", "/me/todo/lists", {"displayName": lst["name"]})
-            new_pairs.append((lst["id"], created["id"], lst["name"]))
+            created = await client.request("POST", "/me/todo/lists", {"displayName": display(lst)})
+            new_pairs.append((lst["id"], created["id"], display(lst)))
 
         await self._mutate(user_id, rnd)
         for list_id, remote_id, name in new_pairs:

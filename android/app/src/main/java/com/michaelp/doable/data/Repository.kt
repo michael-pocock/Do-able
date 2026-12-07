@@ -301,6 +301,12 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         queue("task", "restore", id, emptyMap())
     }
 
+    /** Brings a task back from the recycle bin, also when this phone never had it; its steps follow from the server. */
+    suspend fun restoreFromBin(task: TaskEntity) = db.withTransaction {
+        dao.upsertTasks(listOf((dao.task(task.id) ?: task).copy(deleted = false)))
+        queue("task", "restore", task.id, emptyMap())
+    }
+
     // -- steps ---------------------------------------------------------------
 
     suspend fun addStep(taskId: String, title: String) = db.withTransaction {

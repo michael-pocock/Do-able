@@ -20,6 +20,7 @@ from .access import Access
 from .db_ms import MS_SCHEMA, MsTables
 from .const import (
     ID_NAMESPACE,
+    MAX_BIN_TASKS,
     MAX_SETTING_BYTES,
     MAX_SETTINGS,
     RETENTION_DAYS,
@@ -577,7 +578,9 @@ class Database(MsTables):
                 continue
             if c["list_id"] in active or c["prev_list_id"] in active:
                 touched[entity].add(c["entity_id"])
-                if entity == "tasks" and c["prev_list_id"]:
+                if entity == "tasks" and (c["prev_list_id"] or c["op"] == "restore"):
+                    # Moved into view or back from the recycle bin: its steps come along,
+                    # since a phone that set up after the delete never had them.
                     moved_tasks.add(c["entity_id"])
 
         granted &= active
@@ -655,6 +658,24 @@ class Database(MsTables):
                 "lists", "members", "tasks", "steps", "reminders", "my_day", "list_prefs", "groups", "settings", "revoked",
             )
         ) and not result["gone"]["tasks"]
+
+    # -- recycle bin -------------------------------------------------------
+
+    def deleted_tasks(self, user_id: str, list_id: str) -> list[dict[str, Any]]:
+        """A list's deleted tasks, most recently deleted first, with who deleted them and when if still logged."""
+        if not self.access.is_member(user_id, list_id):
+            raise OpError("not_found", "list")
+        rows = self.conn.execute(
+            "SELECT t.*,"
+            " (SELECT COUNT(*) FROM steps s WHERE s.task_id = t.id AND s.deleted = 0) AS steps_total,"
+            " (SELECT c.at FROM changes c WHERE c.entity = 'tasks' AND c.entity_id = t.id AND c.op = 'delete'"
+            "  ORDER BY c.rev DESC LIMIT 1) AS deleted_at,"
+            " (SELECT c.user_id FROM changes c WHERE c.entity = 'tasks' AND c.entity_id = t.id AND c.op = 'delete'"
+            "  ORDER BY c.rev DESC LIMIT 1) AS deleted_by"
+            " FROM tasks t WHERE t.list_id = ? AND t.deleted = 1 ORDER BY t.rev DESC LIMIT ?",
+            (list_id, MAX_BIN_TASKS),
+        )
+        return [_row(r) for r in rows]
 
     # -- mutate ------------------------------------------------------------
 

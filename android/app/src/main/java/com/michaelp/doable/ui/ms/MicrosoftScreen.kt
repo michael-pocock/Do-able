@@ -150,8 +150,8 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             Text(
                 "While you still use Microsoft To Do, Home Assistant keeps your own lists in step both ways " +
-                    "every few minutes. Lists others share with you sync through their owner. My Day, groups, " +
-                    "emoji and colours stay in Do-able only.",
+                    "every few minutes. Lists others share with you sync through their owner. My Day, groups " +
+                    "and colours stay in Do-able only.",
                 color = DoableColors.Muted,
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
