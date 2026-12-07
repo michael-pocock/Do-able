@@ -245,3 +245,38 @@ async def test_leave_list(hass, setup, make_client):
     assert list_id not in {lst["id"] for lst in boot["lists"]}
     members = (await anna.ok("doable/bootstrap"))["members"]
     assert ben.user.id not in {m["user_id"] for m in members if m["list_id"] == list_id}
+
+
+async def test_recycle_bin(hass, setup, make_client):
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    eve = await make_client("Eve")
+    for c in (anna, ben, eve):
+        await c.ok("doable/bootstrap")
+    list_id = await make_list(anna)
+    await anna.ok("doable/share", list_id=list_id, user_ids=[ben.user.id])
+    milk, eggs = await make_task(anna, list_id, "Milk"), await make_task(anna, list_id, "Eggs")
+    step_id = new_id()
+    await anna.mutate({"op": "create", "entity": "step", "id": step_id, "values": {"task_id": milk, "title": "Oat"}})
+    await anna.mutate({"op": "delete", "entity": "task", "id": eggs, "values": {}})
+    await ben.mutate({"op": "delete", "entity": "task", "id": milk, "values": {}})
+
+    # Members see the bin, newest first, with who deleted what; a stranger learns nothing.
+    for client in (anna, ben):
+        bin_ = (await client.ok("doable/deleted_tasks", list_id=list_id))["tasks"]
+        assert [(t["title"], t["deleted_by"]) for t in bin_] == [("Milk", ben.user.id), ("Eggs", anna.user.id)]
+        assert bin_[0]["steps_total"] == 1 and bin_[0]["deleted_at"]
+    msg = await eve.call("doable/deleted_tasks", list_id=list_id)
+    assert msg["error"]["code"] == "not_found"
+    (res,) = await eve.mutate({"op": "restore", "entity": "task", "id": milk, "values": {}})
+    assert res["status"] == "error"
+
+    # Restoring brings the task back with its steps, even to a phone set up after the delete.
+    rev = (await ben.ok("doable/bootstrap"))["rev"]
+    (res,) = await anna.mutate({"op": "restore", "entity": "task", "id": milk, "values": {}})
+    assert res["status"] == "applied"
+    changes = await ben.ok("doable/changes", since_rev=rev)
+    assert [(t["id"], t["deleted"]) for t in changes["tasks"]] == [(milk, False)]
+    assert [s["id"] for s in changes["steps"]] == [step_id]
+    bin_ = (await anna.ok("doable/deleted_tasks", list_id=list_id))["tasks"]
+    assert [t["title"] for t in bin_] == ["Eggs"]

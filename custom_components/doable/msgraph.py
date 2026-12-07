@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 import json
 import logging
 from typing import Any
+import unicodedata
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -171,6 +172,45 @@ class GraphClient:
 
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 RRULE_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+
+
+def _is_pictograph(ch: str) -> bool:
+    cp = ord(ch)
+    return (
+        cp >= 0x1F000 or 0x2190 <= cp <= 0x2BFF or 0x3030 <= cp <= 0x303D or cp in (0xA9, 0xAE)
+        or unicodedata.category(ch) == "So"
+    )
+
+
+def split_list_name(display: str) -> tuple[str | None, str]:
+    """To Do keeps a list's icon as an emoji at the start of its name: "🛒 Aldi" is (🛒, Aldi)."""
+    text = (display or "").strip()
+    if not text or not _is_pictograph(text[0]):
+        return None, text
+    i = 1
+    if 0x1F1E6 <= ord(text[0]) <= 0x1F1FF and i < len(text) and 0x1F1E6 <= ord(text[i]) <= 0x1F1FF:
+        i += 1  # a flag is two regional indicators
+    while i < len(text):
+        cp = ord(text[i])
+        if cp in (0xFE0E, 0xFE0F, 0x20E3) or 0x1F3FB <= cp <= 0x1F3FF or 0xE0020 <= cp <= 0xE007F:
+            i += 1
+        elif cp == 0x200D and i + 1 < len(text):
+            i += 2  # zero-width joiner and the next pictograph
+        else:
+            break
+    name = text[i:].strip()
+    if not name:
+        return None, text  # only an emoji: keep it as the name
+    return text[:i], name
+
+
+def list_display_name(icon: str | None, name: str) -> str:
+    """Our icon and name as one To Do list name, the way To Do itself writes it."""
+    return f"{icon}{name}" if icon else name
+
+
+def norm_list_name(display: str) -> str:
+    return list_display_name(*split_list_name(display))
 
 
 def _text(value: str | None) -> str:

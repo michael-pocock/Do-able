@@ -10,6 +10,7 @@ import com.michaelp.doable.ui.home.HomeScreen
 import com.michaelp.doable.ui.ms.MicrosoftScreen
 import com.michaelp.doable.ui.share.ShareScreen
 import com.michaelp.doable.ui.tasks.ListKind
+import com.michaelp.doable.ui.tasks.RecycleBinScreen
 import com.michaelp.doable.ui.tasks.TaskListScreen
 
 @Composable
@@ -34,11 +35,15 @@ fun DoableNav(app: DoableApp) {
                 back = { nav.popBackStack() },
                 openTask = { nav.navigate("task/$it") },
                 openShare = { nav.navigate("share/$it") },
+                openBin = { nav.navigate("bin/$it") },
                 openList = { nav.navigate("list/${ListKind.LIST.name}/$it") { popUpTo("home") } },
             )
         }
         composable("share/{id}") { entry ->
             ShareScreen(app = app, listId = entry.arguments?.getString("id") ?: "", back = { nav.popBackStack() })
+        }
+        composable("bin/{id}") { entry ->
+            RecycleBinScreen(app = app, listId = entry.arguments?.getString("id") ?: "", back = { nav.popBackStack() })
         }
         composable("task/{id}") { entry ->
             TaskDetailScreen(

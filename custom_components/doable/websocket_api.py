@@ -35,6 +35,7 @@ def async_register(hass: HomeAssistant) -> None:
         ws_mutate,
         ws_share,
         ws_leave,
+        ws_deleted_tasks,
         ws_ms_status,
         ws_ms_link,
         ws_ms_unlink,
@@ -172,6 +173,19 @@ async def ws_leave(hass, connection, msg) -> None:
         _error(connection, msg["id"], err)
         return
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "doable/deleted_tasks", vol.Required("list_id"): str})
+@websocket_api.async_response
+async def ws_deleted_tasks(hass, connection, msg) -> None:
+    """A list's recycle bin. Restoring is the ordinary "restore" op through doable/mutate."""
+    user_id = _user_id(connection)
+    try:
+        tasks = await _store(hass).async_read("deleted_tasks", user_id, msg["list_id"])
+    except OpError as err:
+        _error(connection, msg["id"], err)
+        return
+    connection.send_result(msg["id"], {"tasks": tasks})
 
 
 async def _people(hass: HomeAssistant) -> list[dict[str, str]]:

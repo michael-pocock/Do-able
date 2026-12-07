@@ -496,3 +496,76 @@ async def test_mass_delete_is_held_back(hass, graph):
     await write(hass, user, *[op("delete", "task", t["id"]) for t in aldi.values()])
     await hass.data[MS_SYNC].async_sync_user(user)
     assert graph.tasks[graph2] == {}
+
+
+async def lists_full(hass, user_id: str) -> dict[str, dict[str, Any]]:
+    snap = await hass.data[DOMAIN].async_write("bootstrap", user_id)
+    return {lst["name"]: lst for lst in snap["lists"] if not lst["deleted"]}
+
+
+def test_split_list_name():
+    split = msgraph.split_list_name
+    assert split("🛒Aldi") == ("🛒", "Aldi")
+    assert split("🐴 Amish store") == ("🐴", "Amish store")
+    assert split("✔️To Do") == ("✔️", "To Do")
+    assert split("👨‍👩‍👧 Family") == ("👨‍👩‍👧", "Family")
+    assert split("👍🏽 Done") == ("👍🏽", "Done")
+    assert split("🇺🇸 Trip") == ("🇺🇸", "Trip")
+    assert split("Groceries") == (None, "Groceries")
+    assert split("1st list") == (None, "1st list")
+    assert split("🎉") == (None, "🎉")
+    assert msgraph.norm_list_name("🛒 Aldi") == "🛒Aldi"
+
+
+async def test_list_icons_follow_to_do(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    aldi = graph.add_list("🛒Aldi")
+    amish = graph.add_list("🐴 Amish store")
+    await link(hass, user)
+    await round_(hass, user)
+    lists = await lists_full(hass, user)
+    assert (lists["Aldi"]["icon"], lists["Amish store"]["icon"]) == ("🛒", "🐴")
+    graph.writes.clear()
+    await round_(hass, user)
+    assert graph.writes == []  # "🐴 Amish store" and 🐴 + "Amish store" are the same name
+
+    # Renamed in Do-able: icon and name go to To Do together.
+    await write(hass, user, {**op("update", "list", lists["Aldi"]["id"], {"name": "Aldi Süd", "icon": "🥕"}),
+                             "base": {"name": "Aldi"}})
+    await round_(hass, user)
+    assert graph.lists[aldi]["displayName"] == "🥕Aldi Süd"
+
+    # Icon changed in To Do.
+    graph.lists[amish]["displayName"] = "🐎 Amish store"
+    await round_(hass, user)
+    assert (await lists_full(hass, user))["Amish store"]["icon"] == "🐎"
+
+    # A new list in Do-able goes to To Do with its icon.
+    await write(hass, user, op("create", "list", new_id(), {"name": "Pets", "icon": "🐶"}))
+    await round_(hass, user)
+    assert any(lst["displayName"] == "🐶Pets" for lst in graph.lists.values())
+
+
+async def test_lists_from_before_icons_are_fixed(hass, graph):
+    """Lists that kept the emoji in their name, and lists renamed since, get their icon back."""
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    aldi = graph.add_list("🛒Aldi")
+    walmart = graph.add_list("🏪Walmart")
+    await link(hass, user)
+    await round_(hass, user)
+    store = hass.data[DOMAIN]
+    lists = await lists_full(hass, user)
+    # What the old version left: emoji in the name, or (after a rename) the emoji gone in To Do.
+    await write(hass, user, {**op("update", "list", lists["Aldi"]["id"], {"name": "🛒Aldi", "icon": None}),
+                             "base": {"name": "Aldi"}})
+    await store.async_read("ms_save_list_map", user, lists["Aldi"]["id"], aldi, "🛒Aldi", None)
+    graph.lists[walmart]["displayName"] = "Walmart"
+    await store.async_read("ms_save_list_map", user, lists["Walmart"]["id"], walmart, "Walmart", None)
+
+    await round_(hass, user)
+    lists = await lists_full(hass, user)
+    assert lists["Aldi"]["icon"] == "🛒" and lists["Walmart"]["icon"] == "🏪"
+    assert graph.lists[aldi]["displayName"] == "🛒Aldi"
+    assert graph.lists[walmart]["displayName"] == "🏪Walmart"

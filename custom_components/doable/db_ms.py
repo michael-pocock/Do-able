@@ -113,7 +113,7 @@ class MsTables:
     def ms_owned_lists(self, user_id: str) -> list[dict[str, Any]]:
         """Lists the person owns (deleted ones too), which are the ones that sync."""
         rows = self.conn.execute(
-            "SELECT id, name, inbox_of, deleted FROM lists WHERE owner_id = ? ORDER BY created_at, id", (user_id,)
+            "SELECT id, name, icon, inbox_of, deleted FROM lists WHERE owner_id = ? ORDER BY created_at, id", (user_id,)
         )
         return [dict(r) | {"deleted": bool(r["deleted"])} for r in rows]
 

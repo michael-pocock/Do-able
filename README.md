@@ -37,6 +37,7 @@ All commands need a logged-in HA user and only ever return lists that user is a 
 | `doable/mutate` | `client_id`, `ops[]` | `results[]` (`applied`, `conflict` with `fields` and `current`, or `error`), `rev` |
 | `doable/share` | `list_id`, `user_ids` (all members besides the owner), optional `expose_entity` | `members`, `rev` |
 | `doable/leave` | `list_id` (a member leaves a list shared with them; not the owner) | `list_id`, `rev` |
+| `doable/deleted_tasks` | `list_id` (members only) | `tasks`: the recycle bin, newest first; restore with the `restore` op |
 | `doable/ms/status` | none | `configured`, `linked`, `account`, `last_sync`, `last_error`, `syncing`, `pending` (a sign-in code) |
 | `doable/ms/link` | none (links the caller's own Microsoft account) | `user_code`, `verification_uri`, `expires_at` |
 | `doable/ms/unlink` | none | `linked: false` |

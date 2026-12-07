@@ -183,6 +183,12 @@ class SyncEngine(
         db.withTransaction { removeList(listId) }
     }
 
+    /** A list's recycle bin, newest first. Needs a connection. */
+    suspend fun deletedTasks(listId: String): List<DeletedTask> {
+        ensureConnected()
+        return DeletedTask.parse(socket.call("doable/deleted_tasks", mapOf("list_id" to JsonPrimitive(listId))).jsonObject)
+    }
+
     /** Microsoft To Do commands (doable/ms/status, link, unlink, sync); they need a connection. */
     suspend fun microsoft(command: String): JsonObject {
         ensureConnected()
