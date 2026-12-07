@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
@@ -34,6 +35,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -76,7 +78,14 @@ enum class ListKind { MY_DAY, IMPORTANT, PLANNED, LIST, SEARCH }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TaskListScreen(app: DoableApp, kind: ListKind, listId: String?, back: () -> Unit, openTask: (String) -> Unit) {
+fun TaskListScreen(
+    app: DoableApp,
+    kind: ListKind,
+    listId: String?,
+    back: () -> Unit,
+    openTask: (String) -> Unit,
+    openShare: (String) -> Unit = {},
+) {
     val repo = app.container.repo
     val dao = repo.dao
     val today = remember { repo.today() }
@@ -153,6 +162,11 @@ fun TaskListScreen(app: DoableApp, kind: ListKind, listId: String?, back: () -> 
                     }
                 },
                 actions = {
+                    if (kind == ListKind.LIST && list != null && list?.inboxOf == null) {
+                        IconButton(onClick = { openShare(listId!!) }) {
+                            Icon(Icons.Filled.PersonAdd, if (shared) "Sharing" else "Share list", tint = if (shared) DoableColors.Shared else LocalContentColor.current)
+                        }
+                    }
                     if (kind == ListKind.LIST && list != null) {
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "List options") }

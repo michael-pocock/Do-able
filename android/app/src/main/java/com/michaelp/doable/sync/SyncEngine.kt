@@ -135,12 +135,51 @@ class SyncEngine(
             dao.setMeta(MetaEntity(Repository.META_USER_ID, user["id"]!!.jsonPrimitive.content))
             dao.setMeta(MetaEntity(Repository.META_USER_NAME, user["name"]?.jsonPrimitive?.contentOrNull ?: ""))
         }
+        refreshUsers()
         val rev = dao.meta(Repository.META_REV)
         if (rev == null) bootstrap() else applyChanges(
             socket.call("doable/changes", mapOf("since_rev" to JsonPrimitive(rev.toLong()))).jsonObject,
         )
         flushOutbox()
         _state.value = State.Synced
+    }
+
+    /** Caches HA people (id and name) so member names show offline. */
+    private suspend fun refreshUsers() {
+        val users = socket.call("doable/users").jsonObject["users"] ?: return
+        dao.setMeta(MetaEntity(Repository.META_USERS, users.toString()))
+    }
+
+    /** People who can be added to lists. Needs a connection. */
+    suspend fun users(): List<Person> = runLock.withLock {
+        ensureConnected()
+        refreshUsers()
+        Person.parse(dao.meta(Repository.META_USERS))
+    }
+
+    /**
+     * Sets who besides the owner has a list (owner only). Sharing changes are not queued
+     * offline: they take effect for other people at once, so they need the server.
+     */
+    suspend fun share(listId: String, userIds: List<String>, exposeEntity: Boolean? = null) = runLock.withLock {
+        ensureConnected()
+        val fields = buildMap<String, JsonElement> {
+            put("list_id", JsonPrimitive(listId))
+            put("user_ids", JsonArray(userIds.map(::JsonPrimitive)))
+            if (exposeEntity != null) put("expose_entity", JsonPrimitive(exposeEntity))
+        }
+        val result = socket.call("doable/share", fields).jsonObject
+        db.withTransaction {
+            dao.deleteMembersOfList(listId)
+            dao.upsertMembers(result["members"]!!.jsonArray.map { ServerRows.member(it.jsonObject) })
+            if (exposeEntity != null) dao.list(listId)?.let { dao.upsertLists(listOf(it.copy(exposeEntity = exposeEntity))) }
+        }
+    }
+
+    private suspend fun ensureConnected() {
+        if (socket.status.value != HaSocket.Status.Connected) {
+            throw java.io.IOException("Not connected to Home Assistant")
+        }
     }
 
     private suspend fun currentRev(): Long = dao.meta(Repository.META_REV)?.toLong() ?: 0
