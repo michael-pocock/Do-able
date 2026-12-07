@@ -70,6 +70,7 @@ The app holds three kinds of list side by side in one list drawer, each marked w
 - **Creating lists:** the app creates Do-able lists in HA through `doable/mutate`; if the list is exposed to HA, its `todo` entity appears at once, without a restart. Local lists are created on the phone only.
 - **Moving lists:** "Move to Home Assistant" uploads a local list with its tasks and steps, after which it syncs and can be shared. "Keep on this phone only" does the reverse for lists you own; other members lose access, after a confirmation.
 - **Linked lists:** pick any existing HA `todo` entity to show in the app. Features the source cannot store (steps, reminders, repeat, star) are hidden for that list. Linked lists are never copied into Do-able's database.
+- **Who can be added:** Home Assistant users only. Guests without an HA account are out of scope for now (decided 7 Dec 2026).
 - **Sharing from the app:** the list's share button opens the Share screen. The owner adds or removes Home Assistant people and turns the HA to-do entity on or off. Sharing needs a connection (it goes straight to `doable/share`, not the outbox), because other people see it at once. Shared lists are exposed to HA by default when first shared. Members see who has the list.
 - **Backup:** Do-able lists are in HA backups; local lists only in Android's own phone backup, which the app opts into.
 
@@ -272,7 +273,6 @@ Import through the Microsoft Graph To Do API (works with personal accounts), onc
 
 ## Open questions
 
-- Should people without an HA account get access? (Would need HA users created for them.)
 - Is 25 MB per attachment right for the HA disk?
 
 ## Risks
