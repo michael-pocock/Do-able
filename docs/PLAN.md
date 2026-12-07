@@ -223,6 +223,8 @@ Package name `com.michaelp.doable`; installed from a signed APK; no Play Store a
 - CI runs hassfest, the Marketplace repository check and the tests on every push.
 - A dev container runs a throwaway HA with the integration linked in, on port 8123 of the dev machine, never the live server.
 
+**Icon:** a house with a tick, white on #1F5FBF (`docs/icon/`); the same mark is the integration's brand icon in Home Assistant.
+
 Screen designs (static HTML mockups, 390x844) are in `docs/designs/`: Home, My Day, a shared list with a conflict notice, Task detail, Share a list. Look: Figtree font, warm My Day tint (#FBF3E6), green shared-list tint (#EAF4EE), accent blue #1F5FBF, star orange #C2410C. They reference a `support.js` from the design tool, so read the markup rather than opening them in a browser.
 
 ## Security requirements
@@ -270,7 +272,6 @@ Import through the Microsoft Graph To Do API (works with personal accounts), onc
 ## Open questions
 
 - Should people without an HA account get access? (Would need HA users created for them.)
-- App icon.
 - Is 25 MB per attachment right for the HA disk?
 
 ## Risks
