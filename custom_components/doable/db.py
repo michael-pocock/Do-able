@@ -26,7 +26,7 @@ from .const import (
     ROLE_OWNER,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 MIGRATIONS: dict[int, str] = {
     1: """
@@ -133,6 +133,17 @@ MIGRATIONS: dict[int, str] = {
         result TEXT NOT NULL,
         at TEXT NOT NULL,
         PRIMARY KEY (user_id, client_id)
+    );
+    """,
+    2: """
+    CREATE TABLE groups (
+        user_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        position TEXT,
+        rev INTEGER NOT NULL,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, id)
     );
     """,
 }
@@ -249,6 +260,7 @@ STEP_FIELDS = {
     "done": _bool,
     "position": _str(64, nullable=False),
 }
+GROUP_FIELDS = {"name": _required_str(200), "position": _str(64)}
 REMINDER_FIELDS = {"remind_at": _datetime(nullable=False)}
 MY_DAY_FIELDS = {"date": _date(nullable=False)}
 LIST_PREF_FIELDS = {
@@ -518,6 +530,7 @@ class Database:
             "list_prefs": [
                 r for r in self._user_rows("list_prefs", user_id, live_only) if r["list_id"] in list_ids
             ],
+            "groups": self._user_rows("groups", user_id, live_only),
         }
 
     def changes_for(self, user_id: str, since_rev: int) -> dict[str, Any]:
@@ -539,6 +552,7 @@ class Database:
             "reminders": set(),
             "my_day": set(),
             "list_prefs": set(),
+            "groups": set(),
             "settings": set(),
         }
         moved_tasks: set[str] = set()
@@ -611,6 +625,8 @@ class Database:
                 "list_prefs",
                 [r for r in self._user_rows("list_prefs", user_id, False) if r["list_id"] in touched["list_prefs"]],
             )
+        if touched["groups"]:
+            add("groups", [r for r in self._user_rows("groups", user_id, False) if r["id"] in touched["groups"]])
         out["settings"] = self.settings(user_id) if touched["settings"] else {}
         out["revoked"] = sorted(revoked)
         out["rev"] = current
@@ -633,7 +649,9 @@ class Database:
             return False
         return not any(
             result[key]
-            for key in ("lists", "members", "tasks", "steps", "reminders", "my_day", "list_prefs", "settings", "revoked")
+            for key in (
+                "lists", "members", "tasks", "steps", "reminders", "my_day", "list_prefs", "groups", "settings", "revoked",
+            )
         ) and not result["gone"]["tasks"]
 
     # -- mutate ------------------------------------------------------------
@@ -685,6 +703,7 @@ class Database:
             "reminder": self._op_reminder,
             "my_day": self._op_my_day,
             "list_pref": self._op_list_pref,
+            "group": self._op_group,
         }.get(entity)
         if handler is None or kind not in ("create", "update", "delete", "restore"):
             raise OpError("invalid_op")
@@ -1029,9 +1048,56 @@ class Database:
         )
 
     def _op_list_pref(self, user_id, kind, list_id, values, base):
+        group_id = values.get("group_id") if isinstance(values, dict) else None
+        if group_id is not None and self._get_group(user_id, str(group_id)) is None:
+            raise OpError("invalid_value", "unknown group")
         return self._op_user_row(
             "list_prefs", "list_prefs", LIST_PREF_FIELDS, None, user_id, kind, list_id, values, lambda x: x
         )
+
+    # list groups: personal folders for lists, as in To Do
+
+    def _get_group(self, user_id: str, group_id: str) -> dict[str, Any] | None:
+        return _row(
+            self.conn.execute(
+                "SELECT * FROM groups WHERE user_id = ? AND id = ? AND deleted = 0", (user_id, group_id)
+            ).fetchone()
+        )
+
+    def _op_group(self, user_id, kind, group_id, values, base):
+        values = _validate(GROUP_FIELDS, values)
+        exists = self.conn.execute(
+            "SELECT deleted FROM groups WHERE user_id = ? AND id = ?", (user_id, group_id)
+        ).fetchone()
+        if kind == "create":
+            if exists is not None and not exists[0]:
+                return self._applied(self.rev, note="exists")
+            if "name" not in values:
+                raise OpError("missing_field", "name")
+        elif exists is None:
+            raise OpError("not_found")
+        if kind == "delete":
+            rev = self._log("groups", group_id, "delete", user_id, scope_user=user_id, fields=["deleted"])
+            self.conn.execute(
+                "UPDATE groups SET deleted = 1, rev = ? WHERE user_id = ? AND id = ?", (rev, user_id, group_id)
+            )
+            # Lists in a deleted group move out of it, as in To Do.
+            for row in self.conn.execute(
+                "SELECT list_id FROM list_prefs WHERE user_id = ? AND group_id = ?", (user_id, group_id)
+            ).fetchall():
+                self._upsert_user_row("list_prefs", "list_prefs", user_id, row[0], {"group_id": None}, user_id)
+            return self._applied(rev)
+        if kind == "restore":
+            values = {}
+        rev = self._log("groups", group_id, "upsert", user_id, scope_user=user_id, fields=values)
+        cols = ["user_id", "id", *values, "rev", "deleted"]
+        updates = ", ".join(f"{c} = excluded.{c}" for c in [*values, "rev", "deleted"])
+        self.conn.execute(
+            f"INSERT INTO groups ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})"
+            f" ON CONFLICT(user_id, id) DO UPDATE SET {updates}",
+            [user_id, group_id, *values.values(), rev, 0],
+        )
+        return self._applied(rev)
 
     # -- sharing -----------------------------------------------------------
 

@@ -19,7 +19,7 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Area | To Do feature | How we do it | Phase |
 | --- | --- | --- | --- |
 | Lists | Custom lists with name, emoji and colour | List record with `name`, `icon`, `color` | 1 |
-| Lists | List groups (folders) | `group_id` on a list; groups are per user | 2 |
+| Lists | List groups (folders) | `group_id` on a list; groups are per user | 1 |
 | Lists | Reorder lists by drag | `position` per user | 1 |
 | Lists | Default "Tasks" list | One inbox list per user, created on first login | 1 |
 | Lists | Duplicate list | Server command copies list and open tasks | 3 |
@@ -119,7 +119,7 @@ Data lives in one SQLite file in HA's config folder (`/config/doable.db`, WAL mo
 | `lists` | id, name, icon, color, owner_id, inbox_of, expose_entity, created_at, rev, deleted | Shared data; `deleted` is a tombstone so offline phones learn about deletes |
 | `list_members` | list_id, user_id, role, rev, removed | Role is `owner` or `member`; user_id is the HA user id; `removed` is kept so the removed person's phone learns about it |
 | `list_prefs` | user_id, list_id, group_id, position, sort, show_completed, rev | Per-user view of a list |
-| `groups` | id, user_id, name, position | List groups are personal, as in To Do |
+| `groups` | user_id, id, name, position, rev, deleted | List groups (folders) are personal, as in To Do; deleting one moves its lists out. Added in schema 2 |
 | `tasks` | id, list_id, title, notes, important, due, recurrence, assignee, position, created_at, created_by, completed_at, completed_by, rev, deleted | `completed_at` set means done; `recurrence` is an RRULE such as `FREQ=WEEKLY;BYDAY=MO,WE` |
 | `steps` | id, task_id, title, done, position, rev, deleted | Ordered by `position` |
 | `reminders` | user_id, task_id, remind_at, rev, deleted | Per user, as in To Do: on a shared list only the person who set a reminder is reminded |

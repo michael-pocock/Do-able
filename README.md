@@ -27,7 +27,7 @@ All commands need a logged-in HA user and only ever return lists that user is a 
 
 | Command | Fields | Result |
 | --- | --- | --- |
-| `doable/bootstrap` | | `lists`, `members`, `tasks`, `steps`, `reminders`, `my_day`, `list_prefs`, `settings`, `rev` |
+| `doable/bootstrap` | | `lists`, `members`, `tasks`, `steps`, `reminders`, `my_day`, `list_prefs`, `groups`, `settings`, `rev` |
 | `doable/changes` | `since_rev` | Same keys with changed rows, plus `gone.tasks`, `revoked`, `rev`; or `reset: true` |
 | `doable/subscribe` | optional `since_rev` | Result `{rev}`, then events shaped like `doable/changes` |
 | `doable/mutate` | `client_id`, `ops[]` | `results[]` (`applied`, `conflict` with `fields` and `current`, or `error`), `rev` |
@@ -35,7 +35,7 @@ All commands need a logged-in HA user and only ever return lists that user is a 
 | `doable/users` | | `users[]` with `id`, `name` |
 | `doable/settings` | optional `values` | `settings` |
 
-An op is `{op: create|update|delete|restore, entity: list|task|step|reminder|my_day|list_pref, id, values, base}`. For `reminder` and `my_day` the id is the task id; for `list_pref` it is the list id.
+An op is `{op: create|update|delete|restore, entity: list|task|step|reminder|my_day|list_pref|group, id, values, base}`. For `reminder` and `my_day` the id is the task id; for `list_pref` it is the list id. Groups (`name`, `position`) are personal folders; put a list in one with `list_pref` `group_id`.
 
 ## Licence
 

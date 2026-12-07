@@ -53,6 +53,11 @@ object ServerRows {
         rev = o.long("rev"), deleted = o.bool("deleted"),
     )
 
+    fun group(o: JsonObject) = GroupEntity(
+        id = o.req("id"), name = o.req("name"), position = o.str("position"),
+        rev = o.long("rev"), deleted = o.bool("deleted"),
+    )
+
     /** Applies a set of field values (as sent to the server) to a task. */
     fun applyToTask(t: TaskEntity, v: Map<String, JsonElement>): TaskEntity {
         var r = t
@@ -81,6 +86,34 @@ object ServerRows {
                 "title" -> r.copy(title = s?.content ?: r.title)
                 "done" -> r.copy(done = s?.booleanOrNull ?: false)
                 "position" -> r.copy(position = s?.content ?: "")
+                else -> r
+            }
+        }
+        return r
+    }
+
+    fun applyToPref(t: ListPrefEntity, v: Map<String, JsonElement>): ListPrefEntity {
+        var r = t
+        for ((k, e) in v) {
+            val s = (e as? JsonPrimitive)?.takeUnless { it is JsonNull }
+            r = when (k) {
+                "group_id" -> r.copy(groupId = s?.content)
+                "position" -> r.copy(position = s?.content)
+                "sort" -> r.copy(sort = s?.content)
+                "show_completed" -> r.copy(showCompleted = s?.booleanOrNull ?: true)
+                else -> r
+            }
+        }
+        return r
+    }
+
+    fun applyToGroup(t: GroupEntity, v: Map<String, JsonElement>): GroupEntity {
+        var r = t
+        for ((k, e) in v) {
+            val s = (e as? JsonPrimitive)?.takeUnless { it is JsonNull }
+            r = when (k) {
+                "name" -> r.copy(name = s?.content ?: r.name)
+                "position" -> r.copy(position = s?.content)
                 else -> r
             }
         }

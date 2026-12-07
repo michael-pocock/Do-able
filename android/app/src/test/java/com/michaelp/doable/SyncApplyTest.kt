@@ -99,6 +99,27 @@ class SyncApplyTest {
     }
 
     @Test
+    fun groupsAndReorder() = runTest {
+        db.dao().setMeta(MetaEntity(Repository.META_USER_ID, "ben"))
+        sync.applyChanges(json(snapshot))
+        val group = repo.createGroup("Shopping")
+        repo.setListGroup("L1", group)
+        assertEquals(group, db.dao().listPref("L1")?.groupId)
+        // The server's echo of the group arrives before our list_pref change is sent: our edit stays.
+        sync.applyChanges(json("""{"lists":[],"members":[],"tasks":[],"steps":[],"reminders":[],"my_day":[],
+            "list_prefs":[{"user_id":"ben","list_id":"L1","group_id":null,"position":"V","rev":8,"deleted":false}],
+            "groups":[{"user_id":"ben","id":"$group","name":"Shopping","position":"V","rev":8,"deleted":false}],
+            "gone":{"tasks":[]},"revoked":[],"rev":8}"""))
+        assertEquals(group, db.dao().listPref("L1")?.groupId)
+        repo.deleteGroup(group)
+        assertEquals(null, db.dao().listPref("L1")?.groupId)
+        repo.reorder(listOf(Repository.OrderItem("L1", false, "z"), Repository.OrderItem(group, true, "a")))
+        val l1 = db.dao().listPref("L1")?.position!!
+        val g = db.dao().group(group)?.position!!
+        assertEquals(true, l1 < g)
+    }
+
+    @Test
     fun resetIsNotAppliedAsRows() = runTest {
         // A reset needs the server (bootstrap); applying one offline must not wipe data silently.
         db.dao().setMeta(MetaEntity(Repository.META_USER_ID, "ben"))

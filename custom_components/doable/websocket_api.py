@@ -17,7 +17,7 @@ from .store import DoableStore
 OP_SCHEMA = vol.Schema(
     {
         vol.Required("op"): vol.In(["create", "update", "delete", "restore"]),
-        vol.Required("entity"): vol.In(["list", "task", "step", "reminder", "my_day", "list_pref"]),
+        vol.Required("entity"): vol.In(["list", "task", "step", "reminder", "my_day", "list_pref", "group"]),
         vol.Required("id"): str,
         vol.Optional("values", default=dict): dict,
         vol.Optional("base", default=dict): dict,

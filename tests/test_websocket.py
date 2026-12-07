@@ -208,3 +208,15 @@ async def test_subscribe_catch_up(hass, setup, make_client):
 async def test_unload(hass, setup):
     assert await hass.config_entries.async_unload(setup.entry_id)
     assert DOMAIN not in hass.data
+
+
+async def test_groups_over_websocket(hass, setup, make_client):
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    group = new_id()
+    (res,) = await anna.mutate({"op": "create", "entity": "group", "id": group, "values": {"name": "Shopping"}})
+    assert res["status"] == "applied"
+    assert [g["name"] for g in (await anna.ok("doable/bootstrap"))["groups"]] == ["Shopping"]
+    assert (await ben.ok("doable/bootstrap"))["groups"] == []
+    (res,) = await ben.mutate({"op": "update", "entity": "group", "id": group, "values": {"name": "x"}})
+    assert res["error"] == "not_found"
