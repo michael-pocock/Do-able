@@ -16,7 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -54,7 +53,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -186,6 +187,7 @@ fun TaskListScreen(
     // Whether this list syncs with Microsoft To Do (known only when linked and connected).
     var msList by remember(listId) { mutableStateOf<MsList?>(null) }
     var confirmStopSync by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(listId, isOwner) {
         if (kind == ListKind.LIST && listId != null && isOwner) {
             msList = withContext(Dispatchers.IO) {
@@ -301,12 +303,7 @@ fun TaskListScreen(
                                 if (!isInbox) {
                                     MenuItem("Rename list") { menu = false; rename = true }
                                 }
-                                if (!isInbox) {
-                                    MenuItem(if (shopping) "Change to task list" else "Change to shopping list") {
-                                        menu = false
-                                        app.launchIo { repo.setListKind(listId!!, if (shopping) "tasks" else "shopping") }
-                                    }
-                                }
+                                MenuItem("List settings") { menu = false; settingsOpen = true }
                                 MenuItem("Sort by") { menu = false; pickSort = true }
                                 MenuItem("Reorder tasks") {
                                     menu = false
@@ -315,13 +312,6 @@ fun TaskListScreen(
                                 }
                                 MenuItem("Send a copy") { menu = false; sendCopy(context, title, tasks) }
                                 MenuItem("Recycle bin") { menu = false; openBin(listId!!) }
-                                msList?.let { l ->
-                                    if (l.synced) {
-                                        MenuItem("Stop syncing with To Do") { menu = false; confirmStopSync = true }
-                                    } else {
-                                        MenuItem("Sync with To Do") { menu = false; setListSync(true) }
-                                    }
-                                }
                                 if (!isInbox) {
                                     MenuItem("Duplicate list") {
                                         menu = false
@@ -370,7 +360,8 @@ fun TaskListScreen(
         },
     ) { padding ->
         val savedOpen = tasks.filter { !it.done }
-        val done = tasks.filter { it.done }
+        // Most recently ticked first, as in To Do.
+        val done = tasks.filter { it.done }.sortedByDescending { it.completedAt }
         val open = dragOrder?.let { order -> order.mapNotNull { id -> savedOpen.firstOrNull { it.id == id } } + savedOpen.filter { it.id !in order } } ?: savedOpen
         LaunchedEffect(savedOpen.map { it.id to it.position }) { if (drag.draggingKey == null) dragOrder = null }
         LazyColumn(
@@ -422,18 +413,7 @@ fun TaskListScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(if (completedOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = onTint)
-                            Text((if (shopping) "In cart " else "Completed ") + done.size, fontWeight = FontWeight.SemiBold, color = onTint)
-                            if (shopping) {
-                                Spacer(Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    val ids = done.map { it.id }
-                                    app.launchIo { repo.deleteTasks(ids) }
-                                    scope.launch {
-                                        val r = snackbar.showSnackbar("Cleared ${ids.size} ticked", actionLabel = "Undo", withDismissAction = true)
-                                        if (r == SnackbarResult.ActionPerformed) app.launchIo { repo.restoreTasks(ids) }
-                                    }
-                                }) { Text("Clear ticked", color = onTint) }
-                            }
+                            Text((if (shopping) "Purchased " else "Completed ") + done.size, fontWeight = FontWeight.SemiBold, color = onTint)
                         }
                     }
                     if (completedOpen) items(done, key = { it.id }) {
@@ -463,7 +443,7 @@ fun TaskListScreen(
             title = { Text("Sort by") },
             text = {
                 Column {
-                    SORTS.forEach { (key, label) ->
+                    (if (shopping) SHOPPING_SORTS else SORTS).forEach { (key, label) ->
                         Text(
                             label,
                             fontWeight = if (key == sort) FontWeight.Bold else null,
@@ -524,6 +504,45 @@ fun TaskListScreen(
         )
     }
 
+    if (settingsOpen && list != null) {
+        val l = list!!
+        AlertDialog(
+            onDismissRequest = { settingsOpen = false },
+            title = { Text("List settings") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (l.inboxOf == null) {
+                        Text("Type", fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            listOf("tasks" to "Tasks", "shopping" to "Shopping").forEach { (key, label) ->
+                                Row(
+                                    Modifier.clickable { app.launchIo { repo.setListKind(l.id, key) } }.padding(end = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = l.kind == key, onClick = { app.launchIo { repo.setListKind(l.id, key) } })
+                                    Text(label)
+                                }
+                            }
+                        }
+                    }
+                    msList?.let { m ->
+                        SettingSwitch(
+                            "Sync with Microsoft To Do",
+                            if (m.synced) "Switch off to keep this list in Do-able only." else "Switch on to keep it in step with To Do.",
+                            m.synced,
+                        ) { on -> if (on) setListSync(true) else confirmStopSync = true }
+                    }
+                    SettingSwitch(
+                        "Remove duplicate completed items",
+                        "Keeps only the latest completed item of each name. Items still to do are never touched.",
+                        l.dedupDone,
+                    ) { on -> app.launchIo { repo.setListDedup(l.id, on) } }
+                }
+            },
+            confirmButton = { TextButton(onClick = { settingsOpen = false }) { Text("Done") } },
+        )
+    }
+
     if (confirmStopSync) {
         AlertDialog(
             onDismissRequest = { confirmStopSync = false },
@@ -564,7 +583,15 @@ val SORTS = listOf(
     "created" to "Creation date",
 )
 
-fun sortLabel(sort: String?): String? = SORTS.firstOrNull { it.first == sort }?.second
+/** Shopping lists have no due dates or My Day, but can sort by quantity. */
+val SHOPPING_SORTS = listOf(
+    "importance" to "Importance",
+    "quantity" to "Quantity",
+    "alpha" to "Alphabetically",
+    "created" to "Creation date",
+)
+
+fun sortLabel(sort: String?): String? = (SORTS + SHOPPING_SORTS).firstOrNull { it.first == sort }?.second
 
 /** Sorts tasks for display; ties keep the person's own order. */
 fun sortTasks(tasks: List<TaskRow>, sort: String?): List<TaskRow> = when (sort) {
@@ -573,6 +600,12 @@ fun sortTasks(tasks: List<TaskRow>, sort: String?): List<TaskRow> = when (sort) 
     "my_day" -> tasks.sortedBy { !it.inMyDay }
     "alpha" -> tasks.sortedBy { it.title.lowercase() }
     "created" -> tasks.sortedByDescending { it.createdAt }
+    // Most first: whole numbers by size, then other amounts ("16 oz") by text, then items without one.
+    "quantity" -> tasks.sortedWith(
+        compareBy<TaskRow> { if (it.quantity == null) 2 else if (ShoppingEntry.count(it.quantity) != null) 0 else 1 }
+            .thenByDescending { ShoppingEntry.count(it.quantity) ?: 0 }
+            .thenBy { it.quantity?.lowercase() ?: "" },
+    )
     else -> tasks
 }
 
@@ -708,11 +741,11 @@ private fun QuantityTag(app: DoableApp, task: TaskRow) {
     val count = ShoppingEntry.count(task.quantity)
     if (count != null && !task.done) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, if (count > 1) "${count - 1}" else null) } }) {
+            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, ShoppingEntry.step(task.quantity, -1)) } }) {
                 Icon(Icons.Filled.Remove, "One fewer", tint = DoableColors.Muted)
             }
-            Text("$count", fontWeight = FontWeight.SemiBold)
-            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, "${count + 1}") } }) {
+            Text(task.quantity ?: "$count", fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, ShoppingEntry.step(task.quantity, 1)) } }) {
                 Icon(Icons.Filled.Add, "One more", tint = DoableColors.Muted)
             }
         }
@@ -795,6 +828,17 @@ private fun AddTaskBar(
             )
         }
       }
+    }
+}
+
+@Composable
+private fun SettingSwitch(label: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, fontWeight = FontWeight.SemiBold)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = DoableColors.Muted)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 

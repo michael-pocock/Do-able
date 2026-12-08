@@ -31,6 +31,19 @@ object ShoppingEntry {
         return t to null
     }
 
-    /** The quantity as a whole number, when it is one (for + and −). */
-    fun count(quantity: String?): Int? = quantity?.trim()?.toIntOrNull()?.takeIf { it in 0..9999 }
+    private val counted = Regex("""^(\d{1,4})(?:\s*([^\d.,].*))?$""")
+
+    /** The whole number at the start of a quantity, as in "3" or "1 gal" (for + and −). */
+    fun count(quantity: String?): Int? = quantity?.trim()?.let { counted.matchEntire(it) }?.groupValues?.get(1)?.toInt()
+
+    /** The unit after the number, as in "gal" for "1 gal"; null for a bare number. */
+    fun unit(quantity: String?): String? =
+        quantity?.trim()?.let { counted.matchEntire(it) }?.groupValues?.get(2)?.trim()?.takeIf { it.isNotEmpty() }
+
+    /** The quantity with its number changed by delta, keeping the unit; null below 1 (no quantity). */
+    fun step(quantity: String?, delta: Int): String? {
+        val n = (count(quantity) ?: return quantity) + delta
+        if (n < 1) return null
+        return unit(quantity)?.let { "$n $it" } ?: "$n"
+    }
 }

@@ -19,7 +19,7 @@ object ServerRows {
         id = o.req("id"), name = o.req("name"), icon = o.str("icon"), color = o.str("color"),
         ownerId = o.req("owner_id"), inboxOf = o.str("inbox_of"), exposeEntity = o.bool("expose_entity"),
         createdAt = o.req("created_at"), rev = o.long("rev"), deleted = o.bool("deleted"),
-        kind = o.str("kind") ?: "tasks",
+        kind = o.str("kind") ?: "tasks", dedupDone = o.bool("dedup_done"),
     )
 
     fun member(o: JsonObject) = MemberEntity(
@@ -131,6 +131,7 @@ object ServerRows {
                 "icon" -> r.copy(icon = s?.content)
                 "color" -> r.copy(color = s?.content)
                 "kind" -> r.copy(kind = s?.content ?: "tasks")
+                "dedup_done" -> r.copy(dedupDone = s?.booleanOrNull ?: false)
                 else -> r
             }
         }

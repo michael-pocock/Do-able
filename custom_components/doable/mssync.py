@@ -660,7 +660,10 @@ class MsSync:
 
         problem = None
         deleted = 0
-        if len(rnd.remote_deletes) > MAX_REMOTE_DELETES:
+        # Only open tasks count towards the safety limit: completed ones are removed in bulk on
+        # purpose (Remove duplicate completed items), and a mass delete by mistake hits open ones.
+        open_deletes = [d for d in rnd.remote_deletes if tasks.get(d[0]) is None or tasks[d[0]]["completed_at"] is None]
+        if len(open_deletes) > MAX_REMOTE_DELETES:
             _LOGGER.warning(
                 "Microsoft To Do sync wants to delete %d tasks of one list in To Do; not deleting any",
                 len(rnd.remote_deletes),

@@ -75,3 +75,46 @@ async def test_shopping_entity_shows_quantity(hass, setup, make_client):  # noqa
     boot = await anna.ok("doable/bootstrap")
     eggs = next(t for t in boot["tasks"] if t["title"] == "Eggs")
     assert eggs["quantity"] == "12"
+
+
+async def test_remove_duplicate_completed_items(hass, setup, make_client):  # noqa: F811
+    anna = await make_client("Anna")
+    eve = await make_client("Eve")
+    shop = new_id()
+    await anna.mutate({"op": "create", "entity": "list", "id": shop, "values": {"name": "Aldi", "kind": "shopping"}})
+
+    def item(title, done_at=None, quantity=None):
+        values = {"list_id": shop, "title": title}
+        if done_at:
+            values["completed_at"] = done_at
+        if quantity:
+            values["quantity"] = quantity
+        task_id = new_id()
+        return task_id, {"op": "create", "entity": "task", "id": task_id, "values": values}
+
+    old, op1 = item("Milk", "2026-12-01T10:00:00+00:00", "2")
+    newer, op2 = item(" milk ", "2026-12-05T10:00:00+00:00", "1")
+    open_milk, op3 = item("Milk")
+    bread, op4 = item("Bread", "2026-12-02T10:00:00+00:00")
+    await anna.mutate(op1, op2, op3, op4)
+
+    async def live():
+        boot = await anna.ok("doable/bootstrap")
+        return {t["id"] for t in boot["tasks"] if t["list_id"] == shop}
+
+    assert await live() == {old, newer, open_milk, bread}  # off by default: nothing combined
+
+    # Someone else can't switch it on for Anna's list.
+    (res,) = await eve.mutate({"op": "update", "entity": "list", "id": shop, "values": {"dedup_done": True}})
+    assert res["error"] == "not_found"
+
+    # Switched on: the latest completed Milk stays, whatever its quantity; open items are untouched.
+    (res,) = await anna.mutate({"op": "update", "entity": "list", "id": shop, "values": {"dedup_done": True}, "base": {"dedup_done": False}})
+    assert res["status"] == "applied"
+    assert await live() == {newer, open_milk, bread}
+
+    # Ticking another Milk keeps that one and removes the older completed one (to the recycle bin).
+    await anna.mutate({"op": "update", "entity": "task", "id": open_milk, "values": {"completed_at": "2026-12-06T10:00:00+00:00"}})
+    assert await live() == {open_milk, bread}
+    binned = await anna.ok("doable/deleted_tasks", list_id=shop)
+    assert {t["id"] for t in binned["tasks"]} >= {old, newer}

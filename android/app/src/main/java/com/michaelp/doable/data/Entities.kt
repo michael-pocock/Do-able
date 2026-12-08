@@ -24,6 +24,8 @@ data class ListEntity(
     val deleted: Boolean = false,
     /** "tasks" or "shopping". */
     @ColumnInfo(defaultValue = "tasks") val kind: String = "tasks",
+    /** Keep only the latest completed item of each name (the server removes the rest). */
+    @ColumnInfo(name = "dedup_done", defaultValue = "0") val dedupDone: Boolean = false,
 )
 
 @Entity(tableName = "members", primaryKeys = ["list_id", "user_id"])

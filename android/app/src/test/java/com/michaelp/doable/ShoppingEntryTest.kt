@@ -25,7 +25,13 @@ class ShoppingEntryTest {
     @Test
     fun counts() {
         assertEquals(3, ShoppingEntry.count("3"))
-        assertNull(ShoppingEntry.count("16 oz"))
+        assertEquals(16, ShoppingEntry.count("16 oz"))
+        assertNull(ShoppingEntry.count("1.5 lb"))
+        assertNull(ShoppingEntry.count("a few"))
+        assertEquals("2 gal", ShoppingEntry.step("1 gal", 1))
+        assertNull(ShoppingEntry.step("1 gal", -1))
+        assertEquals("4", ShoppingEntry.step("3", 1))
+        assertEquals("1.5 lb", ShoppingEntry.step("1.5 lb", 1))
         assertNull(ShoppingEntry.count(null))
     }
 }
