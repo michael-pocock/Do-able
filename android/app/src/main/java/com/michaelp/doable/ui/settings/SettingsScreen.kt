@@ -41,6 +41,8 @@ import com.michaelp.doable.net.HaSocket
 import com.michaelp.doable.sync.DefaultSharing
 import com.michaelp.doable.sync.Person
 import com.michaelp.doable.ui.theme.DoableColors
+import com.michaelp.doable.update.AppUpdater
+import androidx.compose.material3.TextButton
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -115,6 +117,48 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
                         Text("Link your account and choose which lists sync", style = MaterialTheme.typography.bodySmall, color = DoableColors.Muted)
                     }
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+                }
+                HorizontalDivider()
+            }
+            item { SectionTitle("App") }
+            item {
+                val updater = app.container.updater
+                val updateState by updater.state.collectAsState()
+                var checking by remember { mutableStateOf(false) }
+                var outcome by remember { mutableStateOf<String?>(null) }
+                val available = updateState as? AppUpdater.State.Available
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 20.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Do-able ${updater.currentVersion}", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            when {
+                                checking -> "Checking…"
+                                available != null -> "Version ${available.release.version} is available"
+                                else -> outcome ?: "Updates are checked when the app opens"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = DoableColors.Muted,
+                        )
+                    }
+                    if (available != null) {
+                        TextButton(onClick = { app.launchIo { updater.install(available.release) } }) { Text("Update") }
+                    } else {
+                        TextButton(enabled = !checking, onClick = {
+                            checking = true
+                            scope.launch {
+                                outcome = when (updater.check(force = true)) {
+                                    AppUpdater.Outcome.UP_TO_DATE -> "You have the latest version"
+                                    AppUpdater.Outcome.AVAILABLE -> null
+                                    AppUpdater.Outcome.FAILED -> "Couldn't check. Try again when you're online"
+                                    AppUpdater.Outcome.NOT_UPDATABLE -> "Test builds don't update themselves"
+                                }
+                                checking = false
+                            }
+                        }) { Text("Check for updates") }
+                    }
                 }
                 HorizontalDivider()
             }

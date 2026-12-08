@@ -44,25 +44,42 @@ class AppUpdater(private val context: Context, private val http: OkHttpClient) {
 
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
 
-    /** Looks for a newer version; at most every few hours unless [force]. */
-    suspend fun check(force: Boolean = false) = withContext(Dispatchers.IO) {
-        if (!updatable) return@withContext
+    /** What a check found. */
+    enum class Outcome { UP_TO_DATE, AVAILABLE, FAILED, NOT_UPDATABLE }
+
+    /** Looks for a newer version; at most every few hours unless [force] (the Settings button). */
+    suspend fun check(force: Boolean = false): Outcome = withContext(Dispatchers.IO) {
+        if (!updatable) return@withContext Outcome.NOT_UPDATABLE
         val now = System.currentTimeMillis()
         val release = if (!force && now - prefs.getLong(LAST_CHECK, 0) < CHECK_EVERY_MS) {
             cached()  // checked a short while ago: use what was found then
         } else {
-            runCatching {
+            val fetched = runCatching {
                 val request = Request.Builder().url(Releases.LATEST_URL).header("Accept", "application/vnd.github+json").build()
-                http.newCall(request).execute().use { resp -> if (resp.isSuccessful) Releases.parse(resp.body.string()) else null }
-            }.onFailure { Log.i(TAG, "Update check failed: ${it.message}") }.getOrNull().also { found ->
+                http.newCall(request).execute().use { resp ->
+                    check(resp.isSuccessful) { "HTTP ${resp.code}" }
+                    Releases.parse(resp.body.string())
+                }
+            }.onFailure { Log.i(TAG, "Update check failed: ${it.message}") }
+            // A failed check keeps what an earlier one found.
+            if (fetched.isFailure) return@withContext Outcome.FAILED.also { show(cached()) }
+            // A new release gets its APK a few minutes after it appears: until then, look again
+            // at the next opening instead of waiting out the gap between checks.
+            fetched.getOrNull()?.also { found ->
                 prefs.edit().putLong(LAST_CHECK, now)
-                    .putString(SEEN_VERSION, found?.version).putString(SEEN_URL, found?.apkUrl).putString(SEEN_SHA, found?.sha256)
+                    .putString(SEEN_VERSION, found.version).putString(SEEN_URL, found.apkUrl).putString(SEEN_SHA, found.sha256)
                     .apply()
-            }
+            } ?: cached()
         }
+        if (show(release)) Outcome.AVAILABLE else Outcome.UP_TO_DATE
+    }
+
+    /** Shows [release] on the banner when it is newer; true when it is. */
+    private fun show(release: AppRelease?): Boolean {
+        val newer = release != null && Releases.isNewer(release.version, currentVersion)
         val busy = _state.value is State.Downloading || _state.value is State.Installing
-        if (busy) return@withContext
-        _state.value = if (release != null && Releases.isNewer(release.version, currentVersion)) State.Available(release) else State.Idle
+        if (!busy) _state.value = if (newer) State.Available(release!!) else State.Idle
+        return newer
     }
 
     private fun cached(): AppRelease? {
@@ -157,7 +174,7 @@ class AppUpdater(private val context: Context, private val http: OkHttpClient) {
         private const val SEEN_VERSION = "seen_version"
         private const val SEEN_URL = "seen_url"
         private const val SEEN_SHA = "seen_sha"
-        private const val CHECK_EVERY_MS = 6 * 60 * 60 * 1000L
+        private const val CHECK_EVERY_MS = 15 * 60 * 1000L
     }
 }
 
