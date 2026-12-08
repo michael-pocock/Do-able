@@ -55,6 +55,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.michaelp.doable.ui.dragToReorder
@@ -125,6 +127,20 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openMicros
         val current = dragRows.orEmpty()
         current.any { it.key == target } && current.any { it.key == dragged }
     }
+    // A list held over a group's header goes into that group (at its end) when let go.
+    drag.canDropInto = { dragged, target ->
+        (dragged as String).startsWith("l-") && (target as String).startsWith("g-") && dragRows.orEmpty().any { it.key == target }
+    }
+    drag.onDropInto = { key, target ->
+        val listId = (key as String).removePrefix("l-")
+        val groupId = (target as String).removePrefix("g-")
+        dragRows = null
+        val open = collapsed - groupId // show where it went
+        app.launchIo {
+            if (open != collapsed) repo.dao.setMeta(MetaEntity(META_COLLAPSED, open.joinToString(",")))
+            repo.setListGroup(listId, groupId)
+        }
+    }
     drag.onStart = { key ->
         val groupDrag = (key as String).startsWith("g-")
         val start = homeRows(entries, collapsed, allClosed = groupDrag)
@@ -142,7 +158,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openMicros
         val current = dragRows.orEmpty()
         val index = current.indexOfFirst { it.key == key }
         val moved = (current.getOrNull(index) as? HomeRow.Item)?.list
-        val target = if (moved != null) groupForSlot(current, index, outdent = dx < -outdentPx) else null
+        val target = if (moved != null) groupForSlot(current, index, outdent = dx < -outdentPx, from = moved.groupId) else null
         if (current.map { it.key } == dragStart && (moved == null || target == moved.groupId)) {
             dragRows = null // dropped where it was
         } else {
@@ -153,7 +169,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openMicros
     // Normally the saved order replaces the dragged one as soon as it is stored; never wait long.
     LaunchedEffect(dragRows, drag.draggingKey) {
         if (dragRows != null && drag.draggingKey == null) {
-            kotlinx.coroutines.delay(1500)
+            kotlinx.coroutines.delay(4000)
             dragRows = null
         }
     }
@@ -227,7 +243,8 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openMicros
                             // While dragged, the row shows the group it would join.
                             val dragging = drag.draggingKey == row.key
                             val indent = if (dragging) {
-                                groupForSlot(rows, index, outdent = drag.offsetX < -outdentPx) != null
+                                drag.intoKey != null ||
+                                    groupForSlot(rows, index, outdent = drag.offsetX < -outdentPx, from = row.list.groupId) != null
                             } else {
                                 row.groupId != null
                             }
@@ -242,6 +259,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openMicros
                         is HomeRow.Header -> GroupHeader(
                             row,
                             dragging = drag.draggingKey == row.key,
+                            dropTarget = drag.intoKey == row.key,
                             modifier = Modifier.dragToReorder(drag, row.key),
                             onToggle = { toggleCollapsed(row.group.id) },
                         ) { action -> groupAction = action to row.group }
@@ -251,7 +269,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openMicros
             if (rows.isNotEmpty()) {
                 item(key = "hint") {
                     Text(
-                        "Hold a list or group and drag to move it.",
+                        "Hold a list or group and drag to move it. Drop a list on a group's name to add it to that group.",
                         style = MaterialTheme.typography.bodySmall,
                         color = DoableColors.Muted,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
@@ -383,9 +401,25 @@ private fun ListRowItem(list: ListRow, indent: Boolean, dragging: Boolean, modif
 }
 
 @Composable
-private fun GroupHeader(row: HomeRow.Header, dragging: Boolean, modifier: Modifier, onToggle: () -> Unit, onAction: (GroupAction) -> Unit) {
+private fun GroupHeader(
+    row: HomeRow.Header,
+    dragging: Boolean,
+    dropTarget: Boolean,
+    modifier: Modifier,
+    onToggle: () -> Unit,
+    onAction: (GroupAction) -> Unit,
+) {
     var menu by remember { mutableStateOf(false) }
-    Box(modifier.background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)) {
+    val background = when {
+        dropTarget -> DoableColors.Accent.copy(alpha = 0.18f)
+        dragging -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> Color.Transparent
+    }
+    Box(
+        modifier
+            .background(background)
+            .then(if (dropTarget) Modifier.border(2.dp, DoableColors.Accent, RoundedCornerShape(10.dp)) else Modifier),
+    ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 52.dp)
                 .clickable(onClick = onToggle)
@@ -393,6 +427,15 @@ private fun GroupHeader(row: HomeRow.Header, dragging: Boolean, modifier: Modifi
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(row.group.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (dropTarget) {
+                Text(
+                    "Drop to add",
+                    color = DoableColors.Accent,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+            }
             if (!row.open) Count(row.openCount)
             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Group options") }
             Icon(if (row.open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, if (row.open) "Collapse" else "Expand", modifier = Modifier.padding(end = 12.dp))

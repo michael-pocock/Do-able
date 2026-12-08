@@ -45,9 +45,11 @@ class HomeDragTest {
         // a dropped right under the Shopping header joins Shopping.
         val underHeader = move(rows, "l-a", 1)
         assertEquals("g", groupForSlot(underHeader, 1, outdent = false))
-        // d dropped after Shopping's last list joins it, unless pulled left.
-        assertEquals("g", groupForSlot(rows, 4, outdent = false))
-        assertNull(groupForSlot(rows, 4, outdent = true))
+        // Just after Shopping's last list: a list of the group stays in it unless pulled left;
+        // a list from outside does not slip in (it joins by being dropped on the header).
+        assertEquals("g", groupForSlot(rows, 4, outdent = false, from = "g"))
+        assertNull(groupForSlot(rows, 4, outdent = true, from = "g"))
+        assertNull(groupForSlot(rows, 4, outdent = false, from = null))
         // b moved to the very top leaves the group.
         val top = move(rows, "l-b", 0)
         assertNull(groupForSlot(top, 0, outdent = false))
