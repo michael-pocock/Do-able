@@ -242,9 +242,36 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
             } else {
                 val p = dao.listPref(item.id) ?: ListPrefEntity(listId = item.id)
                 dao.upsertListPrefs(listOf(p.copy(position = position, deleted = false)))
-                queue("list_pref", "update", item.id, mapOf("position" to str(position)))
+                // The group goes along, so the server can never keep an older one for this list.
+                queue("list_pref", "update", item.id, mapOf("group_id" to (p.groupId?.let(::str) ?: JsonNull), "position" to str(position)))
             }
         }
+    }
+
+    /**
+     * Sends this phone's folders and list order to the server once. Before 0.29.0 the server
+     * refused a folder's new position and, with it, the rest of that drag's changes, so it could
+     * hold older folders for some lists than the phone shows; the next reorder then moved them out.
+     */
+    suspend fun resendHomeLayoutOnce() = db.withTransaction {
+        if (dao.meta(META_LAYOUT_RESENT) != null) return@withTransaction
+        // Only creates (a no-op for a folder the server has): a position-only folder update would
+        // still sink the whole batch on a server older than 0.29.0.
+        for (g in dao.liveGroups()) {
+            val values = buildMap {
+                put("name", str(g.name))
+                g.position?.let { put("position", str(it)) }
+            }
+            queue("group", "create", g.id, values)
+        }
+        for (p in dao.livePrefs()) {
+            val values = buildMap {
+                put("group_id", p.groupId?.let(::str) ?: JsonNull)
+                p.position?.let { put("position", str(it)) }
+            }
+            queue("list_pref", "update", p.listId, values)
+        }
+        dao.setMeta(MetaEntity(META_LAYOUT_RESENT, "1"))
     }
 
     private suspend fun topLevelLast(): String? =
@@ -464,6 +491,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         const val META_USER_NAME = "user_name"
         const val META_REV = "rev"
         const val META_USERS = "users"
+        const val META_LAYOUT_RESENT = "layout_resent_v29"
 
         fun now(): String = OffsetDateTime.now(ZoneOffset.UTC).withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
 

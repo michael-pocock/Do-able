@@ -40,6 +40,17 @@ class HomeDragTest {
     }
 
     @Test
+    fun listsBelowADropStayInTheirGroup() {
+        // a dropped between b and c: b and c (and a) all end up in Shopping, nothing moves out.
+        val rows = move(homeRows(entries, emptySet()), "l-a", 2)
+        val target = groupForSlot(rows, 2, outdent = false)
+        val layout = homeLayout(rows, "a", target)
+        assertEquals(listOf("b", "a", "c"), layout.groups["g"]?.map { it.id })
+        assertEquals(listOf("g", "d"), layout.top.map { it.id })
+        assertEquals(mapOf("a" to "g"), layout.moves)
+    }
+
+    @Test
     fun droppingDecidesTheGroup() {
         val rows = homeRows(entries, emptySet())
         // a dropped right under the Shopping header joins Shopping.

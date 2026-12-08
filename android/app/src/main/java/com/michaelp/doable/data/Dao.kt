@@ -158,6 +158,12 @@ interface DoableDao {
     @Query("SELECT * FROM groups WHERE id = :id")
     suspend fun group(id: String): GroupEntity?
 
+    @Query("SELECT * FROM list_prefs WHERE deleted = 0")
+    suspend fun livePrefs(): List<ListPrefEntity>
+
+    @Query("SELECT * FROM groups WHERE deleted = 0")
+    suspend fun liveGroups(): List<GroupEntity>
+
     @Query("SELECT * FROM list_prefs WHERE group_id = :groupId AND deleted = 0")
     suspend fun prefsInGroup(groupId: String): List<ListPrefEntity>
 

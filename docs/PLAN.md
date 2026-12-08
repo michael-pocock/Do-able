@@ -159,7 +159,7 @@ The app talks to HA over HA's own websocket connection, using custom commands re
 | `doable/bootstrap` | nothing | Everything the user can see, plus the current `rev` |
 | `doable/changes` | `since_rev` | Current rows of everything changed after that revision that this user may see, `gone` ids for items that left their view, `revoked` lists, the full contents of newly shared lists, the new `rev`; or `reset: true` if the log was pruned |
 | `doable/subscribe` | nothing | A live stream: one event per change the user may see, with its `rev` |
-| `doable/mutate` | `client_id`, a list of ops (create, update, delete) with base values | Per op: `applied` with new `rev`, or `conflict` with the server's current values |
+| `doable/mutate` | `client_id`, a list of ops (create, update, delete) with base values | Per op: `applied` with new `rev`, `conflict` with the server's current values, or `error`; an op that fails is refused on its own and the rest of the batch still applies. An update may carry only some fields (a list pref or group with just a new `position`); a list pref position change also carries the list's `group_id`, so the server never keeps an older group |
 | `doable/share` | `list_id`, `user_ids` (the full set of members besides the owner; owner only), optional `expose_entity` | The updated member list |
 | `doable/leave` | `list_id` (a member removes themselves; the owner deletes the list instead) | `list_id`, `rev`; the member gets a `revoked` event |
 | `doable/deleted_tasks` | `list_id` (members only) | `tasks`: the list's deleted tasks, newest first (at most 500), with `steps_total`, `deleted_at` and `deleted_by` while the change log still has them |

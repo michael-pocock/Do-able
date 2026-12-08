@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
 import json
+import logging
 import re
 import sqlite3
 from typing import Any
@@ -32,6 +33,8 @@ from .quantity import MAX_QUANTITY
 
 # Sort keys grow when tasks are inserted between others; see positions.py.
 MAX_POSITION = 255
+
+_LOGGER = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 7
 
@@ -738,11 +741,16 @@ class Database(MsTables):
                 try:
                     results.append(self._apply(user_id, op))
                     self.conn.execute(f"RELEASE op{index}")
-                except OpError as err:
+                except (OpError, sqlite3.IntegrityError) as err:
+                    # One bad op is refused on its own; the rest of the batch still applies.
                     self.conn.execute(f"ROLLBACK TO op{index}")
                     del self.activity[noted:]
                     self.conn.execute(f"RELEASE op{index}")
-                    results.append({"status": "error", "error": err.code, "message": str(err)})
+                    if isinstance(err, OpError):
+                        results.append({"status": "error", "error": err.code, "message": str(err)})
+                    else:
+                        _LOGGER.warning("Refused %s %s: %s", op.get("op"), op.get("entity"), err)
+                        results.append({"status": "error", "error": "invalid_value", "message": str(err)})
             result = {"results": results, "rev": self.rev}
             self.conn.execute(
                 "INSERT INTO applied_mutations (user_id, client_id, result, at) VALUES (?, ?, ?, ?)",
@@ -1229,6 +1237,14 @@ class Database(MsTables):
         if kind == "restore":
             values = {}
         rev = self._log("groups", group_id, "upsert", user_id, scope_user=user_id, fields=values)
+        if exists is not None:
+            # An update may carry only some fields (a new position): change just those.
+            sets = ", ".join(f"{c} = ?" for c in [*values, "rev", "deleted"])
+            self.conn.execute(
+                f"UPDATE groups SET {sets} WHERE user_id = ? AND id = ?",
+                [*values.values(), rev, 0, user_id, group_id],
+            )
+            return self._applied(rev)
         cols = ["user_id", "id", *values, "rev", "deleted"]
         updates = ", ".join(f"{c} = excluded.{c}" for c in [*values, "rev", "deleted"])
         self.conn.execute(
