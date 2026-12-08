@@ -38,7 +38,7 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Tasks | Promote a step to a task | Server command | 3 |
 | Tasks | Notes | `notes` (plain text, links clickable) | 1 |
 | Tasks | Categories (coloured tags) | Shared category set per household | 2 |
-| Shopping | Shopping lists: items with a quantity ("16 oz", "2"), + and − for whole numbers, "Purchased" section (ticked items, which also feed autofill), quick entry ("2 milk", "milk x2", "16 oz milk") and autofill from items bought before | `lists.kind` = `shopping`, `tasks.quantity` (free text, up to 32 characters); schema 6. Due date, reminder, repeat, My Day and steps are hidden (kept, not deleted). The Tasks list is always a task list | 1 |
+| Shopping | Shopping lists: items with a quantity ("16 oz", "2"), + and − for whole numbers, "Purchased" section (ticked items, which also feed autofill), sort by quantity (most first) instead of due date or My Day, quick entry ("2 milk", "milk x2", "16 oz milk") and autofill from items bought before | `lists.kind` = `shopping`, `tasks.quantity` (free text, up to 32 characters); schema 6. Due date, reminder, repeat, My Day and steps are hidden (kept, not deleted). The Tasks list is always a task list | 1 |
 | Shopping | Aisle grouping, in the shop's walking order | Later; only for native lists that don't sync with To Do | 3 |
 | Tasks | File attachments (To Do: up to 25 MB) | Stored under `/config/doable/files/`, 25 MB limit | 3 |
 | Tasks | Move task to another list | `list_id` change | 1 |

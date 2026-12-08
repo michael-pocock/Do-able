@@ -95,6 +95,13 @@ class HomeDragTest {
         assertEquals(listOf("2", "1", "3"), sortTasks(tasks, "importance").map { it.id })
         assertEquals(listOf("3", "2", "1"), sortTasks(tasks, "due").map { it.id })
         assertEquals(listOf("2", "1", "3"), sortTasks(tasks, "alpha").map { it.id })
+        val shopping = listOf(
+            task("a", "Milk").copy(quantity = "2"),
+            task("b", "Eggs").copy(quantity = "12"),
+            task("c", "Bread"),
+            task("d", "Cheese").copy(quantity = "16 oz"),
+        )
+        assertEquals(listOf("b", "a", "d", "c"), sortTasks(shopping, "quantity").map { it.id })
     }
 
     @Test

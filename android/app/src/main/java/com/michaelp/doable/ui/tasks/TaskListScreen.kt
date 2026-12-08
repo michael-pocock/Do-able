@@ -451,7 +451,7 @@ fun TaskListScreen(
             title = { Text("Sort by") },
             text = {
                 Column {
-                    SORTS.forEach { (key, label) ->
+                    (if (shopping) SHOPPING_SORTS else SORTS).forEach { (key, label) ->
                         Text(
                             label,
                             fontWeight = if (key == sort) FontWeight.Bold else null,
@@ -552,7 +552,15 @@ val SORTS = listOf(
     "created" to "Creation date",
 )
 
-fun sortLabel(sort: String?): String? = SORTS.firstOrNull { it.first == sort }?.second
+/** Shopping lists have no due dates or My Day, but can sort by quantity. */
+val SHOPPING_SORTS = listOf(
+    "importance" to "Importance",
+    "quantity" to "Quantity",
+    "alpha" to "Alphabetically",
+    "created" to "Creation date",
+)
+
+fun sortLabel(sort: String?): String? = (SORTS + SHOPPING_SORTS).firstOrNull { it.first == sort }?.second
 
 /** Sorts tasks for display; ties keep the person's own order. */
 fun sortTasks(tasks: List<TaskRow>, sort: String?): List<TaskRow> = when (sort) {
@@ -561,6 +569,12 @@ fun sortTasks(tasks: List<TaskRow>, sort: String?): List<TaskRow> = when (sort) 
     "my_day" -> tasks.sortedBy { !it.inMyDay }
     "alpha" -> tasks.sortedBy { it.title.lowercase() }
     "created" -> tasks.sortedByDescending { it.createdAt }
+    // Most first: whole numbers by size, then other amounts ("16 oz") by text, then items without one.
+    "quantity" -> tasks.sortedWith(
+        compareBy<TaskRow> { if (it.quantity == null) 2 else if (ShoppingEntry.count(it.quantity) != null) 0 else 1 }
+            .thenByDescending { ShoppingEntry.count(it.quantity) ?: 0 }
+            .thenBy { it.quantity?.lowercase() ?: "" },
+    )
     else -> tasks
 }
 
