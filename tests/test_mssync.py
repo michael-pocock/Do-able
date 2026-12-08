@@ -1110,3 +1110,30 @@ async def test_lists_sync_at_the_same_time(hass, graph, monkeypatch):
     names = await lists_by_name(hass, user)
     for name in ("Costco", "Garden", "Work"):
         assert list(await local_tasks(hass, user, names[name])) == [f"{name} task"]
+
+
+async def test_pull_to_refresh_syncs_one_list(hass, graph, make_client):  # noqa: F811
+    anna = await make_client("Anna")
+    eve = await make_client("Eve")
+    user = anna.user.id
+    graph.add_list("Tasks", wellknown="defaultList")
+    costco = graph.add_list("Costco")
+    garden = graph.add_list("Garden")
+    await link(hass, user)
+    await link(hass, eve.user.id)
+    await round_(hass, user)
+    names = await lists_by_name(hass, user)
+    graph.add_task(costco, "Tyres")
+    graph.add_task(garden, "Rake")
+
+    assert await anna.ok("doable/ms/sync", list_id=names["Costco"]) == {"status": "ok"}
+    assert list(await local_tasks(hass, user, names["Costco"])) == ["Tyres"]
+    assert list(await local_tasks(hass, user, names["Garden"])) == []  # only the pulled list
+
+    # Someone else's list is refused; a list of one's own that doesn't sync says so.
+    msg = await eve.call("doable/ms/sync", list_id=names["Costco"])
+    assert msg["error"]["code"] == "not_found"
+    local = new_id()
+    await write(hass, user, op("create", "list", local, {"name": "Only here"}))
+    await hass.data[DOMAIN].async_read("ms_set_choices", user, [("local", local, False)])
+    assert await anna.ok("doable/ms/sync", list_id=local) == {"status": "not_synced"}
