@@ -33,10 +33,12 @@ fun homeRows(entries: List<HomeEntry>, closed: Set<String>, allClosed: Boolean =
 
 /**
  * The group a list dropped at [index] of [rows] joins. Right under an open group's header or
- * between its lists: that group. Just after a group's last list: that group, unless the
- * person pulled the list to the left ([outdent]). Anywhere else: no group.
+ * between its lists: that group. Just after a group's last list: that group only when the list
+ * was already in it ([from]) and isn't pulled to the left ([outdent]), so a list from outside
+ * never slips into a group by landing under it. Anywhere else: no group. (Dropping a list on a
+ * group's header adds it to that group too; see HomeScreen.)
  */
-fun groupForSlot(rows: List<HomeRow>, index: Int, outdent: Boolean): String? {
+fun groupForSlot(rows: List<HomeRow>, index: Int, outdent: Boolean, from: String? = null): String? {
     val prev = rows.getOrNull(index - 1) ?: return null
     val next = rows.getOrNull(index + 1)
     return when (prev) {
@@ -44,7 +46,7 @@ fun groupForSlot(rows: List<HomeRow>, index: Int, outdent: Boolean): String? {
         is HomeRow.Item -> {
             val g = prev.groupId ?: return null
             val nextInSame = next is HomeRow.Item && next.groupId == g
-            if (nextInSame || !outdent) g else null
+            if (nextInSame || (g == from && !outdent)) g else null
         }
     }
 }
