@@ -187,6 +187,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openMicros
         },
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), state = listState) {
+            item(key = "update") { com.michaelp.doable.update.UpdateBanner(app) }
             item(key = "profile") {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),

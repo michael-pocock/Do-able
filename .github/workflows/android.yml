@@ -13,6 +13,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write  # to attach the signed APK to the release (main only)
     defaults:
       run:
         working-directory: android
@@ -68,3 +70,16 @@ jobs:
           name: doable-apk
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: ignore
+      - name: Attach the signed APK to the release (the app's updater downloads it from there)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && hashFiles('android/app/build/outputs/apk/release/*.apk') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c "import json; print(json.load(open('../custom_components/doable/manifest.json'))['version'])")
+          apk="$RUNNER_TEMP/doable-$version.apk"
+          cp "$(ls app/build/outputs/apk/release/*.apk | head -1)" "$apk"
+          # The Release workflow creates the release; wait for it, or create it if it never comes.
+          for i in $(seq 1 30); do gh release view "v$version" >/dev/null 2>&1 && break; sleep 10; done
+          gh release view "v$version" >/dev/null 2>&1 || \
+            gh release create "v$version" --target "$GITHUB_SHA" --title "Do-able $version" --generate-notes
+          gh release upload "v$version" "$apk" --clobber
