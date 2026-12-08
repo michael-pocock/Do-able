@@ -6,6 +6,9 @@ import com.michaelp.doable.net.CommandException
 import com.michaelp.doable.sync.MsList
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
@@ -133,7 +136,10 @@ fun TaskListScreen(
     }
     val allTasks by tasksFlow.collectAsState(initial = emptyList())
     val sort = if (kind == ListKind.LIST) pref?.sort else null
-    val tasks = sortTasks(allTasks, sort)
+    // Search inside this list: the bar's search button filters what is shown, in place.
+    var finding by rememberSaveable(kind, listId) { mutableStateOf(false) }
+    var find by rememberSaveable(kind, listId) { mutableStateOf("") }
+    val tasks = sortTasks(allTasks, sort).let { all -> if (finding) all.filter { matchesFind(it, find) } else all }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -221,6 +227,7 @@ fun TaskListScreen(
     fun toggle(id: String) { selected = if (id in selected) selected - id else selected + id }
     drag.onHold = { key -> dragOrder = null; toggle(key as String) }
     BackHandler(enabled = selecting) { selected = emptySet() }
+    BackHandler(enabled = finding && !selecting) { finding = false; find = "" }
 
     LaunchedEffect(dragOrder, drag.draggingKey) {
         if (dragOrder != null && drag.draggingKey == null) {
@@ -276,7 +283,24 @@ fun TaskListScreen(
                 ),
                 navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 title = {
-                    if (kind == ListKind.SEARCH) {
+                    if (finding) {
+                        val focus = remember { FocusRequester() }
+                        LaunchedEffect(Unit) { focus.requestFocus() }
+                        TextField(
+                            value = find,
+                            onValueChange = { find = it },
+                            placeholder = { Text("Search this list", color = onTint.copy(alpha = 0.7f)) },
+                            singleLine = true,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedTextColor = onTint,
+                                unfocusedTextColor = onTint,
+                                cursorColor = onTint,
+                            ),
+                            modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                        )
+                    } else if (kind == ListKind.SEARCH) {
                         TextField(
                             value = query,
                             onValueChange = { query = it },
@@ -291,12 +315,17 @@ fun TaskListScreen(
                     }
                 },
                 actions = {
-                    if (kind == ListKind.LIST && list != null && list?.inboxOf == null) {
+                    if (finding) {
+                        IconButton(onClick = { finding = false; find = "" }) { Icon(Icons.Filled.Close, "Close search") }
+                    } else if (kind != ListKind.SEARCH) {
+                        IconButton(onClick = { finding = true }) { Icon(Icons.Filled.Search, "Search this list") }
+                    }
+                    if (!finding && kind == ListKind.LIST && list != null && list?.inboxOf == null) {
                         IconButton(onClick = { openShare(listId!!) }) {
                             Icon(Icons.Filled.PersonAdd, if (shared) "Sharing" else "Share list", tint = if (shared && listTint == null) DoableColors.Shared else LocalContentColor.current)
                         }
                     }
-                    if (kind == ListKind.LIST && list != null) {
+                    if (!finding && kind == ListKind.LIST && list != null) {
                         Box {
                             IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "List options") }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -390,6 +419,11 @@ fun TaskListScreen(
                     }
                 }
             }
+            if (finding && find.isNotBlank() && open.isEmpty() && done.isEmpty()) {
+                item(key = "no-match") {
+                    Text("Nothing in this list matches \"${find.trim()}\"", Modifier.padding(16.dp), color = onTint)
+                }
+            }
             if (kind == ListKind.PLANNED) {
                 plannedGroups(open, LocalDate.parse(today)).forEach { (label, rows) ->
                     item(key = "h-$label") { SectionHeader(label) }
@@ -398,7 +432,7 @@ fun TaskListScreen(
                     }
                 }
             } else {
-                val canDrag = kind == ListKind.LIST && sort == null
+                val canDrag = kind == ListKind.LIST && sort == null && !finding
                 items(open, key = { it.id }) { task ->
                     TaskCard(
                         app, task, showList, openTask, Modifier.dragToReorder(drag, task.id, enabled = canDrag),
@@ -416,7 +450,7 @@ fun TaskListScreen(
                             Text((if (shopping) "Purchased " else "Completed ") + done.size, fontWeight = FontWeight.SemiBold, color = onTint)
                         }
                     }
-                    if (completedOpen) items(done, key = { it.id }) {
+                    if (completedOpen || (finding && find.isNotBlank())) items(done, key = { it.id }) {
                         TaskCard(app, it, showList, openTask, selected = it.id in selected, selecting = selecting, onSelect = ::toggle, shopping = shopping)
                     }
                 }
