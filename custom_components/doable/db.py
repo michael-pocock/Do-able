@@ -361,6 +361,8 @@ class Database(MsTables):
         self.access = Access(self.conn)
         # Lists touched by the last write, for entity updates.
         self.touched_lists: set[str] = set()
+        # Shared activity of the last write, for notifications (see notify.py). Reset by the store.
+        self.activity: list[dict[str, Any]] = []
 
     # -- setup -------------------------------------------------------------
 
@@ -462,6 +464,11 @@ class Database(MsTables):
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         return _row(self.conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
+
+    def can_see_task(self, user_id: str, task_id: str) -> bool:
+        """Whether the person may see this task now (a live task in a list they are a member of)."""
+        task = self.get_task(task_id)
+        return task is not None and not task["deleted"] and self.access.is_member(user_id, task["list_id"])
 
     def get_step(self, step_id: str) -> dict[str, Any] | None:
         return _row(self.conn.execute("SELECT * FROM steps WHERE id = ?", (step_id,)).fetchone())
@@ -727,11 +734,13 @@ class Database(MsTables):
             results = []
             for index, op in enumerate(ops):
                 self.conn.execute(f"SAVEPOINT op{index}")
+                noted = len(self.activity)
                 try:
                     results.append(self._apply(user_id, op))
                     self.conn.execute(f"RELEASE op{index}")
                 except OpError as err:
                     self.conn.execute(f"ROLLBACK TO op{index}")
+                    del self.activity[noted:]
                     self.conn.execute(f"RELEASE op{index}")
                     results.append({"status": "error", "error": err.code, "message": str(err)})
             result = {"results": results, "rev": self.rev}
@@ -892,9 +901,11 @@ class Database(MsTables):
                 raise OpError("not_found", "list")
             if "title" not in values:
                 raise OpError("missing_field", "title")
+            self._check_assignee(values.get("assignee"), list_id)
             rev = self._insert_task(user_id, task_id, values)
             if values.get("completed_at") and self._dedup_done(user_id, list_id, keep=task_id):
                 rev = self.rev
+            self._note_task(user_id, None, self.get_task(task_id))
             return self._applied(rev)
 
         if current is None or not self.access.is_member(user_id, current["list_id"]):
@@ -910,7 +921,14 @@ class Database(MsTables):
         new_list = values.get("list_id")
         if new_list and new_list != list_id and not self.access.is_member(user_id, new_list):
             raise OpError("not_found", "list")
+        target_list = new_list or list_id
+        if values.get("assignee"):
+            self._check_assignee(values["assignee"], target_list)
         apply, conflicts = self._merge(current, values, base)
+        # Moved to a list its assignee can't see: nobody is assigned any more.
+        assignee = apply.get("assignee", current["assignee"])
+        if "list_id" in apply and assignee and not self.access.is_member(assignee, apply["list_id"]):
+            apply["assignee"] = None
         rev = current["rev"]
         extra: dict[str, Any] = {}
         if apply:
@@ -935,9 +953,31 @@ class Database(MsTables):
             if apply.get("completed_at") or (moved and current["completed_at"]):
                 if self._dedup_done(user_id, apply.get("list_id", list_id), keep=task_id):
                     rev = self.rev
+            self._note_task(user_id, current, self.get_task(task_id))
         result = self._result(rev, conflicts, self.get_task(task_id))
         result.update(extra)
         return result
+
+    def _check_assignee(self, assignee: str | None, list_id: str) -> None:
+        """Only a member of the task's list can be assigned to it."""
+        if assignee and not self.access.is_member(assignee, list_id):
+            raise OpError("invalid_value", "assignee is not a member of the list")
+
+    def _note_task(self, actor: str | None, before: dict[str, Any] | None, after: dict[str, Any] | None) -> None:
+        """Remember shared activity on a task: newly assigned to someone else, or completed in a shared list."""
+        if after is None or after["deleted"]:
+            return
+        lst = self.get_list(after["list_id"])
+        if lst is None:
+            return
+        base = {"task_id": after["id"], "title": after["title"], "list_id": lst["id"], "list_name": lst["name"], "actor": actor}
+        assignee = after["assignee"]
+        if assignee and assignee != actor and (before is None or before["assignee"] != assignee):
+            self.activity.append({**base, "kind": "assigned", "recipients": [assignee]})
+        if after["completed_at"] and (before is None or before["completed_at"] is None):
+            others = [m["user_id"] for m in self.members([lst["id"]]) if m["user_id"] != actor]
+            if others:
+                self.activity.append({**base, "kind": "completed", "recipients": others})
 
     def _dedup_done(self, user_id: str | None, list_id: str, keep: str | None = None) -> int:
         """In a list with dedup_done on, delete all but one completed task of each name.
@@ -1211,6 +1251,13 @@ class Database(MsTables):
             " removed = excluded.removed",
             (list_id, user_id, role, rev, int(removed)),
         )
+        if removed:
+            # Someone who leaves a list is no longer assigned to its tasks.
+            for row in self.conn.execute(
+                "SELECT id FROM tasks WHERE list_id = ? AND assignee = ? AND deleted = 0", (list_id, user_id)
+            ).fetchall():
+                task_rev = self._log("tasks", row["id"], "update", actor, list_id=list_id, fields=["assignee"])
+                self._update_row("tasks", {"id": row["id"]}, {"assignee": None}, task_rev)
         return rev
 
     def share(
@@ -1334,6 +1381,7 @@ class Database(MsTables):
                 self._repeat(user_id, self.get_task(task_id))
             if apply.get("completed_at"):
                 self._dedup_done(user_id, list_id, keep=task_id)
+            self._note_task(user_id, current, self.get_task(task_id))
             self.conn.execute("COMMIT")
         except Exception:
             self.conn.execute("ROLLBACK")

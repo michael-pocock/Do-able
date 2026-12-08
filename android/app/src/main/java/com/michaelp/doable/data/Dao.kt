@@ -28,6 +28,7 @@ data class TaskRow(
     @ColumnInfo(name = "in_my_day") val inMyDay: Boolean,
     @ColumnInfo(name = "remind_at") val remindAt: String?,
     val quantity: String? = null,
+    val assignee: String? = null,
 ) {
     val done: Boolean get() = completedAt != null
 }
@@ -55,7 +56,7 @@ data class SmartCounts(
 )
 
 private const val TASK_ROW = """
-    SELECT t.id, t.list_id, t.title, t.notes, t.important, t.due, t.recurrence, t.position, t.quantity,
+    SELECT t.id, t.list_id, t.title, t.notes, t.important, t.due, t.recurrence, t.position, t.quantity, t.assignee,
            t.created_at, t.completed_at, l.name AS list_name,
            (SELECT COUNT(*) FROM steps s WHERE s.task_id = t.id AND s.deleted = 0) AS steps_total,
            (SELECT COUNT(*) FROM steps s WHERE s.task_id = t.id AND s.deleted = 0 AND s.done = 1) AS steps_done,
@@ -104,6 +105,15 @@ interface DoableDao {
 
     @Query("$TASK_ROW AND t.important = 1 AND t.completed_at IS NULL ORDER BY t.due IS NULL, t.due, t.position")
     fun observeImportant(today: String): Flow<List<TaskRow>>
+
+    @Query("$TASK_ROW AND t.assignee = :me ORDER BY t.completed_at IS NOT NULL, t.due IS NULL, t.due, t.position")
+    fun observeAssigned(me: String, today: String): Flow<List<TaskRow>>
+
+    @Query(
+        "SELECT COUNT(*) FROM tasks t JOIN lists l ON l.id = t.list_id AND l.deleted = 0 " +
+            "WHERE t.deleted = 0 AND t.completed_at IS NULL AND t.assignee = :me",
+    )
+    fun observeAssignedCount(me: String): Flow<Int>
 
     @Query(
         "$TASK_ROW AND t.completed_at IS NULL AND (t.due IS NOT NULL OR remind_at IS NOT NULL) " +

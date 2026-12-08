@@ -12,6 +12,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from . import websocket_api
 from .const import CONF_MS_CLIENT_ID, CONF_MS_TENANT, DB_FILENAME, DOMAIN, MS_SYNC
 from .mssync import MsSync
+from .notify import Notifier
 from .store import DoableStore
 
 PLATFORMS = [Platform.TODO]
@@ -35,6 +36,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: DoableConfigEntry) -> bo
 
     entry.async_on_unload(async_track_time_interval(hass, prune, timedelta(days=1)))
     hass.async_create_background_task(prune(), "doable prune")
+
+    notifier = Notifier(hass, store)
+    notifier.async_start()
+    entry.async_on_unload(notifier.async_stop)
 
     sync = MsSync(hass, store, entry.options.get(CONF_MS_CLIENT_ID, ""), entry.options.get(CONF_MS_TENANT, ""))
     hass.data[MS_SYNC] = sync

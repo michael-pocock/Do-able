@@ -4,6 +4,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import com.michaelp.doable.net.CommandException
 import com.michaelp.doable.sync.MsList
+import com.michaelp.doable.sync.Person
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -101,7 +104,10 @@ import kotlinx.coroutines.flow.flowOf
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
-enum class ListKind { MY_DAY, IMPORTANT, PLANNED, LIST, SEARCH }
+enum class ListKind { MY_DAY, IMPORTANT, PLANNED, ASSIGNED, LIST, SEARCH }
+
+/** HA people by id, for "Assigned to" on task rows. */
+private val LocalPeople = compositionLocalOf<Map<String, String>> { emptyMap() }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -126,9 +132,13 @@ fun TaskListScreen(
     val shared = members.firstOrNull { it.id == listId }?.let { it.memberCount > 1 } == true
     val myId by remember { dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
 
-    val tasksFlow: Flow<List<TaskRow>> = remember(kind, listId, query) {
+    val usersJson by remember { dao.observeMeta(Repository.META_USERS) }.collectAsState(initial = null)
+    val peopleNames = remember(usersJson) { Person.parse(usersJson).associate { it.id to it.name } }
+
+    val tasksFlow: Flow<List<TaskRow>> = remember(kind, listId, query, myId) {
         when (kind) {
             ListKind.MY_DAY -> dao.observeMyDay(today)
+            ListKind.ASSIGNED -> myId?.let { dao.observeAssigned(it, today) } ?: flowOf(emptyList())
             ListKind.IMPORTANT -> dao.observeImportant(today)
             ListKind.PLANNED -> dao.observePlanned(today)
             ListKind.LIST -> dao.observeListTasks(listId ?: "", today)
@@ -147,6 +157,7 @@ fun TaskListScreen(
     val title = when (kind) {
         ListKind.MY_DAY -> "My Day"
         ListKind.IMPORTANT -> "Important"
+        ListKind.ASSIGNED -> "Assigned to me"
         ListKind.PLANNED -> "Planned"
         ListKind.LIST -> list?.name ?: ""
         ListKind.SEARCH -> "Search"
@@ -261,6 +272,7 @@ fun TaskListScreen(
     // A deleted list (by its owner, elsewhere) closes.
     LaunchedEffect(list?.deleted) { if (list?.deleted == true) back() }
 
+    CompositionLocalProvider(LocalPeople provides peopleNames) {
     Scaffold(
         containerColor = tint,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -476,6 +488,7 @@ fun TaskListScreen(
             }
         }
         }
+    }
     }
 
     if (rename && list != null) {
@@ -763,6 +776,7 @@ private fun TaskCard(
                     buildList { if (task.notes.isNotBlank()) add("Note" to null) }
                 } else buildList {
                     if (showList) add(task.listName to null)
+                    task.assignee?.let { id -> LocalPeople.current[id]?.let { add("👤 $it" to null) } }
                     task.quantity?.let { add(it to null) }
                     if (task.inMyDay && !showList) add("My Day" to null)
                     Format.due(task.due)?.let { add(it to if (Format.isOverdue(task.due) && !task.done) DoableColors.Overdue else null) }

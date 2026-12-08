@@ -66,6 +66,7 @@ import com.michaelp.doable.data.GroupEntity
 import com.michaelp.doable.data.ListRow
 import com.michaelp.doable.data.MetaEntity
 import com.michaelp.doable.data.Repository
+import androidx.compose.material.icons.filled.Person
 import com.michaelp.doable.data.SmartCounts
 import com.michaelp.doable.sync.SyncEngine
 import com.michaelp.doable.ui.tasks.ListKind
@@ -98,6 +99,8 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
     val lists by remember { repo.lists() }.collectAsState(initial = emptyList())
     val groups by remember { repo.groups() }.collectAsState(initial = emptyList())
     val counts by remember { repo.smartCounts() }.collectAsState(initial = SmartCounts(0, 0, 0))
+    val me by remember { repo.dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
+    val assignedCount by remember(me) { me?.let { repo.dao.observeAssignedCount(it) } ?: kotlinx.coroutines.flow.flowOf(0) }.collectAsState(initial = 0)
     val sync by app.container.sync.state.collectAsState()
     val pending by remember { repo.dao.observeOutboxSize() }.collectAsState(initial = 0)
     val userName by remember { repo.dao.observeMeta(Repository.META_USER_NAME) }.collectAsState(initial = null)
@@ -231,6 +234,11 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
             }
             item(key = "my-day") { SmartRow(Icons.Filled.WbSunny, DoableColors.MyDayIcon, "My Day", counts.myDay) { openList(ListKind.MY_DAY, null) } }
             item(key = "important") { SmartRow(Icons.Outlined.StarOutline, DoableColors.Star, "Important", counts.important) { openList(ListKind.IMPORTANT, null) } }
+            if (assignedCount > 0) {
+                item(key = "assigned") {
+                    SmartRow(Icons.Filled.Person, DoableColors.Accent, "Assigned to me", assignedCount) { openList(ListKind.ASSIGNED, null) }
+                }
+            }
             item(key = "planned") { SmartRow(Icons.Filled.CalendarMonth, DoableColors.Accent, "Planned", counts.planned) { openList(ListKind.PLANNED, null) } }
             if (inbox != null) {
                 item(key = "inbox") { SmartRow(Icons.Filled.Home, DoableColors.Muted, inbox.name, inbox.openCount) { openList(ListKind.LIST, inbox.id) } }

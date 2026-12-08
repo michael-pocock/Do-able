@@ -218,6 +218,18 @@ class SyncEngine(
         socket.call("doable/settings", mapOf("values" to JsonObject(sharing.toValues())))
     }
 
+    /** All my settings kept in HA (doable/settings). Needs a connection. */
+    suspend fun settings(): JsonObject {
+        ensureConnected()
+        return socket.call("doable/settings").jsonObject["settings"] as? JsonObject ?: JsonObject(emptyMap())
+    }
+
+    /** Changes some of my settings kept in HA. */
+    suspend fun setSettings(values: Map<String, JsonElement>) {
+        ensureConnected()
+        socket.call("doable/settings", mapOf("values" to JsonObject(values)))
+    }
+
     /** Leaves a list someone else shared with me; it disappears from this phone at once. */
     suspend fun leave(listId: String) = runLock.withLock {
         ensureConnected()

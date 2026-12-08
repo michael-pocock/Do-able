@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -305,3 +306,88 @@ async def test_default_sharing_for_new_lists(hass, setup, make_client):
     private = await make_list(anna, "Private")
     assert private not in {lst["id"] for lst in (await ben.ok("doable/bootstrap"))["lists"]}
     assert (await anna.ok("doable/settings"))["settings"]["default_share_users"][0] == ben.user.id
+
+
+async def test_assign_only_to_members_and_cleared_on_leave(hass, setup, make_client):
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    eve = await make_client("Eve")
+    list_id = await make_list(anna)
+    await anna.ok("doable/share", list_id=list_id, user_ids=[ben.user.id])
+    task_id = await make_task(anna, list_id)
+
+    # Eve isn't a member: she can't be assigned (and can't assign either).
+    (res,) = await anna.mutate({"op": "update", "entity": "task", "id": task_id, "values": {"assignee": eve.user.id}})
+    assert res["status"] == "error" and res["error"] == "invalid_value"
+    (res,) = await eve.mutate({"op": "update", "entity": "task", "id": task_id, "values": {"assignee": eve.user.id}})
+    assert res["status"] == "error" and res["error"] == "not_found"
+
+    (res,) = await anna.mutate({"op": "update", "entity": "task", "id": task_id, "values": {"assignee": ben.user.id}})
+    assert res["status"] == "applied"
+    # Moving it to a list Ben can't see takes the assignment away.
+    private = await make_list(anna, "Private")
+    (res,) = await anna.mutate({"op": "update", "entity": "task", "id": task_id, "values": {"list_id": private}})
+    assert res["status"] == "applied"
+    task = (await hass.data[DOMAIN].async_read("get_task", task_id))
+    assert task["assignee"] is None
+
+    # Leaving a list clears one's assignments in it.
+    other = await make_task(anna, list_id, "Bread")
+    await anna.mutate({"op": "update", "entity": "task", "id": other, "values": {"assignee": ben.user.id}})
+    await ben.ok("doable/leave", list_id=list_id)
+    assert (await hass.data[DOMAIN].async_read("get_task", other))["assignee"] is None
+
+
+async def test_shared_activity_notifications(hass, setup, make_client, monkeypatch):
+    from custom_components.doable import notify
+
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    eve = await make_client("Eve")
+    sent: list[tuple[str, dict]] = []
+
+    async def fake_notify(call):
+        sent.append((call.service, dict(call.data)))
+
+    hass.services.async_register("notify", "mobile_app_bens_phone", fake_notify)
+    hass.services.async_register("notify", "mobile_app_eves_phone", fake_notify)
+    monkeypatch.setattr(
+        notify, "phones",
+        lambda hass_, uid: {ben.user.id: ["mobile_app_bens_phone"], eve.user.id: ["mobile_app_eves_phone"]}.get(uid, []),
+    )
+    monkeypatch.setattr(notify, "GATHER_SECONDS", 0)
+
+    list_id = await make_list(anna)
+    await anna.ok("doable/share", list_id=list_id, user_ids=[ben.user.id])
+    milk = await make_task(anna, list_id, "Milk")
+    eggs = await make_task(anna, list_id, "Eggs")
+
+    await anna.mutate({"op": "update", "entity": "task", "id": milk, "values": {"assignee": ben.user.id}})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [(s, d["title"], d["message"]) for s, d in sent] == [
+        ("mobile_app_bens_phone", "Anna assigned you a task", "Milk (in Groceries)")
+    ]
+    assert sent[0][1]["data"]["clickAction"] == f"intent://task/{milk}#Intent;scheme=doable;package=com.michaelp.doable;end"
+
+    # Anna ticks off two: Ben (a member) hears once; Eve (not a member) and Anna never do.
+    sent.clear()
+    await anna.mutate(
+        {"op": "update", "entity": "task", "id": milk, "values": {"completed_at": "2026-12-08T10:00:00+00:00"}},
+        {"op": "update", "entity": "task", "id": eggs, "values": {"completed_at": "2026-12-08T10:00:00+00:00"}},
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+    from homeassistant.util import dt as dt_util
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert [(s, d["title"]) for s, d in sent] == [("mobile_app_bens_phone", "Anna completed 2 tasks in Groceries")]
+
+    # Ben switches completion notifications off.
+    sent.clear()
+    await ben.ok("doable/settings", values={"notify_completed": False})
+    bread = await make_task(anna, list_id, "Bread")
+    await anna.mutate({"op": "update", "entity": "task", "id": bread, "values": {"completed_at": "2026-12-08T11:00:00+00:00"}})
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=2))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert sent == []

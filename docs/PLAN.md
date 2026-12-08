@@ -27,7 +27,7 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Smart lists | My Day suggestions | Overdue, due today, due soon, recently added | 2 |
 | Smart lists | Important | Filter on `important = true` | 1 |
 | Smart lists | Planned (Overdue, Today, Tomorrow, This week, Later) | Filter on `due` or `reminder_at`, grouped by date | 1 |
-| Smart lists | Assigned to me | Filter on `assignee = me` | 2 |
+| Smart lists | Assigned to me | Filter on `assignee = me`; shown on Home while something is assigned to me (done in 0.27.0) | 2 |
 | Smart lists | All, Completed | Filters across all lists | 2 |
 | Smart lists | Show or hide each smart list | Per-user setting | 2 |
 | Tasks | Title, complete, star | Core fields | 1 |
@@ -46,8 +46,8 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Tasks | "Created" and "Completed by" info | `created_at`, `completed_at`, `completed_by` | 1 |
 | Sharing | Share a list with others | Members chosen from HA users, no invite links | 1 |
 | Sharing | Remove member, leave list, owner | Owner and member roles | 2 |
-| Sharing | Assign a task to a member | `assignee` (HA user id) | 2 |
-| Sharing | Notifications for assigned or completed tasks | HA notify service to the member's phone | 2 |
+| Sharing | Assign a task to a member | `assignee` (HA user id), set from the task screen of a shared list and shown on the task row. Only a member of the task's list can be assigned; moving the task to a list the assignee can't see, or the assignee leaving the list, clears it (done in 0.27.0) | 2 |
+| Sharing | Notifications for assigned or completed tasks | `notify.mobile_app_*` of each of the person's Companion phones (`notify.py`). Completions by one person in one list within 60 s come as one notification. Settings `notify_assigned` and `notify_completed` (on unless switched off). Tapping opens the task or list (`doable://task/<id>`, `doable://list/<id>`) (done in 0.27.0) | 2 |
 | Views | Sort: importance, due date, My Day, A to Z, created | Client-side sort, saved per list per user | 1 |
 | Views | Show or hide completed tasks | Per list, per user | 1 |
 | Views | Search titles, notes and steps | Local search in the app's database | 1 |

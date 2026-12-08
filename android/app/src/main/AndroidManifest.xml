@@ -35,6 +35,14 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="doable" android:host="auth-callback" />
             </intent-filter>
+            <!-- Notifications open a task or a list: doable://task/<id>, doable://list/<id>. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="doable" android:host="task" />
+                <data android:scheme="doable" android:host="list" />
+            </intent-filter>
         </activity>
 
         <receiver android:name=".update.InstallReceiver" android:exported="false" />

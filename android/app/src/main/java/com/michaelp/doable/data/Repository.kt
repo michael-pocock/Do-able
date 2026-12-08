@@ -307,6 +307,10 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
     suspend fun setImportant(id: String, important: Boolean) =
         updateTask(id, mapOf("important" to JsonPrimitive(important)))
 
+    /** Assigns a task to a member of its list, or to nobody (null). */
+    suspend fun setAssignee(id: String, userId: String?) =
+        updateTask(id, mapOf("assignee" to (userId?.let(::str) ?: JsonNull)))
+
     suspend fun setTitle(id: String, title: String) = updateTask(id, mapOf("title" to str(title)))
     suspend fun setNotes(id: String, notes: String) = updateTask(id, mapOf("notes" to str(notes)))
     suspend fun setDue(id: String, due: LocalDate?) = updateTask(id, mapOf("due" to (due?.let { str(it.toString()) } ?: JsonNull)))
@@ -475,6 +479,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
             "list_id" -> JsonPrimitive(t.listId)
             "completed_at" -> t.completedAt?.let(::JsonPrimitive) ?: JsonNull
             "quantity" -> t.quantity?.let(::JsonPrimitive) ?: JsonNull
+            "assignee" -> t.assignee?.let(::JsonPrimitive) ?: JsonNull
             else -> JsonNull
         }
     }
