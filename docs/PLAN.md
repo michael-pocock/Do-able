@@ -51,6 +51,7 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Views | Sort: importance, due date, My Day, A to Z, created | Client-side sort, saved per list per user | 1 |
 | Views | Show or hide completed tasks | Per list, per user | 1 |
 | Views | Search titles, notes and steps | Local search in the app's database | 1 |
+| Views | Search inside one list | Search button on every list and smart list; filters titles, notes and quantity in place (every word must match) | 1 |
 | Views | Drag to reorder tasks, drag to another list | Fractional `position` (base-62 key, at most 255 characters; appending increments the key so it stays short) | 1 |
 | Views | List themes and backgrounds | Colour per list; photos in phase 3 | 2 |
 | Settings | Add new tasks on top, starred to top, confirm delete, completion sound | Per-user settings | 2 |
