@@ -369,7 +369,8 @@ fun TaskListScreen(
         },
     ) { padding ->
         val savedOpen = tasks.filter { !it.done }
-        val done = tasks.filter { it.done }
+        // Most recently ticked first, as in To Do.
+        val done = tasks.filter { it.done }.sortedByDescending { it.completedAt }
         val open = dragOrder?.let { order -> order.mapNotNull { id -> savedOpen.firstOrNull { it.id == id } } + savedOpen.filter { it.id !in order } } ?: savedOpen
         LaunchedEffect(savedOpen.map { it.id to it.position }) { if (drag.draggingKey == null) dragOrder = null }
         LazyColumn(
