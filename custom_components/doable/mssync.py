@@ -343,14 +343,17 @@ class MsSync:
         for user_id in await self.store.async_read("ms_linked_users"):
             await self.async_sync_user(user_id)
 
-    async def async_sync_user(self, user_id: str) -> dict[str, Any]:
-        """One round for one person. Never raises: the error is kept for the status."""
+    async def async_sync_user(self, user_id: str, list_id: str | None = None) -> dict[str, Any]:
+        """One round for one person (only one of their paired lists when list_id is given).
+
+        Never raises: the error is kept for the status.
+        """
         lock = self._lock(user_id)
         if lock.locked():
             return {"status": "busy"}
         async with lock:
             # The round runs as its own task so that unlinking can stop it at once.
-            task = self.hass.async_create_background_task(self._round(user_id), "doable microsoft round")
+            task = self.hass.async_create_background_task(self._round(user_id, list_id), "doable microsoft round")
             self._rounds[user_id] = task
             try:
                 return await task
@@ -367,7 +370,7 @@ class MsSync:
                     self._again = False
                     self._changed()
 
-    async def _round(self, user_id: str) -> dict[str, Any]:
+    async def _round(self, user_id: str, list_id: str | None = None) -> dict[str, Any]:
         account = await self.store.async_read("ms_account", user_id)
         if account is None:
             return {"status": "not_linked"}
@@ -377,13 +380,13 @@ class MsSync:
         had_token = user_id in self._tokens
         try:
             try:
-                problems = await self._run(user_id, account, cached=True)
+                problems = await self._run(user_id, account, True, list_id)
             except AuthError:
                 if not had_token:
                     raise
                 # The saved access token was refused before it expired: get a new one once.
                 self._tokens.pop(user_id, None)
-                problems = await self._run(user_id, account, cached=False)
+                problems = await self._run(user_id, account, False, list_id)
         except AuthError as err:
             _LOGGER.warning("Microsoft sign-in for a Do-able user needs renewing: %s", err)
             await self.store.async_read("ms_set_status", user_id, None, "sign_in_again")
@@ -400,12 +403,14 @@ class MsSync:
         _LOGGER.debug("Microsoft To Do round took %.1fs", time.monotonic() - started)
         return {"status": "ok"}
 
-    async def _run(self, user_id: str, account: dict[str, Any], cached: bool) -> list[str]:
-        """The lists step, then every paired list, up to PARALLEL_LISTS at once. Returns problems."""
+    async def _run(self, user_id: str, account: dict[str, Any], cached: bool, list_id: str | None = None) -> list[str]:
+        """The lists step, then every paired list (or only list_id), PARALLEL_LISTS at once. Returns problems."""
         session = async_get_clientsession(self.hass)
         client = GraphClient(session, await self._access_token(user_id, account, cached), str(self.tz))
         await self._sync_lists(user_id, client)
         pairs = await self.store.async_read("ms_list_maps", user_id)
+        if list_id is not None:
+            pairs = [p for p in pairs if p["list_id"] == list_id]
         gate = asyncio.Semaphore(PARALLEL_LISTS)
 
         async def one(pair: dict[str, Any]) -> str | None:

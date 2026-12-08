@@ -122,6 +122,36 @@ class SyncEngine(
         }
     }
 
+    /**
+     * Pull to refresh: catch up with Home Assistant and send the outbox, then, for a list that
+     * syncs with Microsoft To Do ([listId]), sync that list with To Do now and catch up again.
+     * Returns a short message to show, or null when all went well.
+     */
+    suspend fun refreshList(listId: String?): String? = runLock.withLock {
+        try {
+            connectAndCatchUp()
+            if (listId == null) return@withLock null
+            // Errors here (To Do not set up or not linked, an old server) only mean there is no To Do step.
+            val result = runCatching {
+                socket.call("doable/ms/sync", mapOf("list_id" to JsonPrimitive(listId))).jsonObject
+            }.getOrNull() ?: return@withLock null
+            when (result["status"]?.jsonPrimitive?.contentOrNull) {
+                "ok" -> { connectAndCatchUp(); null }
+                "busy" -> "To Do is already syncing. Changes will show up when it finishes."
+                "error" -> "To Do sync failed: " + (result["error"]?.jsonPrimitive?.contentOrNull ?: "unknown error")
+                else -> null
+            }
+        } catch (e: AuthRepository.AuthException) {
+            if (e.revoked) _state.value = State.SignInNeeded
+            "Sign in to Home Assistant again."
+        } catch (e: Exception) {
+            offline(e)
+            "Couldn't reach Home Assistant."
+        } finally {
+            if (liveJob?.isActive != true) socket.close()
+        }
+    }
+
     private fun offline(e: Exception) {
         Log.i(TAG, "Sync stopped: ${e.message}")
         _state.value = State.Offline

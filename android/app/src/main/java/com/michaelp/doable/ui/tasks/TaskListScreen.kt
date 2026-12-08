@@ -7,6 +7,7 @@ import com.michaelp.doable.sync.MsList
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.combinedClickable
@@ -169,6 +170,19 @@ fun TaskListScreen(
     val shopping = kind == ListKind.LIST && list?.kind == "shopping"
     val isOwner = list?.ownerId == myId
     val snackbar = remember { SnackbarHostState() }
+    // Pull down from the top: catch up now, and sync this list with To Do if it is synced there.
+    var refreshing by remember { mutableStateOf(false) }
+    fun refresh() {
+        if (refreshing) return
+        refreshing = true
+        scope.launch {
+            val message = withContext(Dispatchers.IO) {
+                app.container.sync.refreshList(if (kind == ListKind.LIST) listId else null)
+            }
+            refreshing = false
+            message?.let { snackbar.showSnackbar(it) }
+        }
+    }
     val listState = rememberLazyListState()
     val drag = rememberDragReorderState(listState)
     var dragOrder by remember { mutableStateOf<List<String>?>(null) }
@@ -393,8 +407,13 @@ fun TaskListScreen(
         val done = tasks.filter { it.done }.sortedByDescending { it.completedAt }
         val open = dragOrder?.let { order -> order.mapNotNull { id -> savedOpen.firstOrNull { it.id == id } } + savedOpen.filter { it.id !in order } } ?: savedOpen
         LaunchedEffect(savedOpen.map { it.id to it.position }) { if (drag.draggingKey == null) dragOrder = null }
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = ::refresh,
+            modifier = Modifier.fillMaxSize().padding(padding),
+        ) {
         LazyColumn(
-            Modifier.fillMaxSize().padding(padding),
+            Modifier.fillMaxSize(),
             state = listState,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -455,6 +474,7 @@ fun TaskListScreen(
                     }
                 }
             }
+        }
         }
     }
 

@@ -345,10 +345,14 @@ async def ws_ms_list_sync(hass, connection, msg) -> None:
     connection.send_result(msg["id"], result)
 
 
-@websocket_api.websocket_command({vol.Required("type"): "doable/ms/sync"})
+@websocket_api.websocket_command({vol.Required("type"): "doable/ms/sync", vol.Optional("list_id"): str})
 @websocket_api.async_response
 async def ws_ms_sync(hass, connection, msg) -> None:
-    """Start the person's sync round now; doable/ms/status shows when it has finished."""
+    """Start the person's sync round now; doable/ms/status shows when it has finished.
+
+    With list_id (pull to refresh in a list), only that list of the caller's own syncs, and the
+    answer comes when it has finished: ok, error (with the error), busy, or not_synced.
+    """
     user_id = _user_id(connection)
     sync = _ms(hass)
     if sync is None or not sync.configured:
@@ -360,6 +364,17 @@ async def ws_ms_sync(hass, connection, msg) -> None:
         return
     if status.get("paused"):
         connection.send_result(msg["id"], {"status": "paused"})
+        return
+    if "list_id" in msg:
+        one = await sync.async_list_status(user_id, msg["list_id"])
+        if one is None:
+            connection.send_error(msg["id"], "not_found", "No such list of yours")
+            return
+        if not one["synced"]:
+            connection.send_result(msg["id"], {"status": "not_synced"})
+            return
+        result = await sync.async_sync_user(user_id, msg["list_id"])
+        connection.send_result(msg["id"], {k: v for k, v in result.items() if k in ("status", "error")})
         return
     hass.async_create_background_task(sync.async_sync_user(user_id), "doable microsoft sync")
     connection.send_result(msg["id"], {"status": "started"})
