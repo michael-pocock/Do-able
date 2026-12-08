@@ -33,7 +33,7 @@ from .quantity import MAX_QUANTITY
 # Sort keys grow when tasks are inserted between others; see positions.py.
 MAX_POSITION = 255
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 MIGRATIONS: dict[int, str] = {
     1: """
@@ -163,6 +163,8 @@ MIGRATIONS: dict[int, str] = {
     ALTER TABLE lists ADD COLUMN kind TEXT NOT NULL DEFAULT 'tasks';
     ALTER TABLE tasks ADD COLUMN quantity TEXT
     """,
+    # A list setting: keep only the latest completed item of each name.
+    7: "ALTER TABLE lists ADD COLUMN dedup_done INTEGER NOT NULL DEFAULT 0",
 }
 
 LIST_KINDS = ("tasks", "shopping")
@@ -273,6 +275,7 @@ LIST_FIELDS = {
     "color": _str(16),
     "expose_entity": _bool,
     "kind": _kind,
+    "dedup_done": _bool,
 }
 TASK_FIELDS = {
     "list_id": _uuid,
@@ -304,6 +307,7 @@ LIST_PREF_FIELDS = {
 
 BOOL_COLUMNS = {
     "expose_entity",
+    "dedup_done",
     "deleted",
     "removed",
     "important",
@@ -814,8 +818,8 @@ class Database(MsTables):
             raise OpError("missing_field", "name")
         now = _now()
         self.conn.execute(
-            "INSERT INTO lists (id, name, icon, color, owner_id, inbox_of, expose_entity, kind, created_at, rev)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            "INSERT INTO lists (id, name, icon, color, owner_id, inbox_of, expose_entity, kind, dedup_done, created_at, rev)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
             (
                 list_id,
                 values["name"],
@@ -825,6 +829,7 @@ class Database(MsTables):
                 user_id if inbox else None,
                 values.get("expose_entity", 0),
                 "tasks" if inbox else values.get("kind", "tasks"),
+                values.get("dedup_done", 0),
                 now,
             ),
         )
@@ -854,6 +859,9 @@ class Database(MsTables):
             if apply:
                 rev = self._log("lists", list_id, "update", user_id, list_id=list_id, fields=apply)
                 self._update_row("lists", {"id": list_id}, apply, rev)
+                if apply.get("dedup_done"):
+                    if self._dedup_done(user_id, list_id):
+                        rev = self.rev
             return self._result(rev, conflicts, self.get_list(list_id))
         if current["owner_id"] != user_id:
             raise OpError("not_owner")
@@ -884,7 +892,10 @@ class Database(MsTables):
                 raise OpError("not_found", "list")
             if "title" not in values:
                 raise OpError("missing_field", "title")
-            return self._applied(self._insert_task(user_id, task_id, values))
+            rev = self._insert_task(user_id, task_id, values)
+            if values.get("completed_at") and self._dedup_done(user_id, list_id, keep=task_id):
+                rev = self.rev
+            return self._applied(rev)
 
         if current is None or not self.access.is_member(user_id, current["list_id"]):
             raise OpError("not_found")
@@ -921,9 +932,40 @@ class Database(MsTables):
                 if next_id:
                     extra["next_task_id"] = next_id
                     rev = self.rev
+            if apply.get("completed_at") or (moved and current["completed_at"]):
+                if self._dedup_done(user_id, apply.get("list_id", list_id), keep=task_id):
+                    rev = self.rev
         result = self._result(rev, conflicts, self.get_task(task_id))
         result.update(extra)
         return result
+
+    def _dedup_done(self, user_id: str | None, list_id: str, keep: str | None = None) -> int:
+        """In a list with dedup_done on, delete all but one completed task of each name.
+
+        Names match ignoring case and spacing (a shopping item's quantity is a field of its own,
+        so it never matters). The one kept is `keep` when given, else the latest completed.
+        Open tasks are never touched. Deleted tasks go to the recycle bin. Returns how many.
+        """
+        lst = self.get_list(list_id)
+        if lst is None or not lst.get("dedup_done"):
+            return 0
+        rows = self.conn.execute(
+            "SELECT id, title, completed_at FROM tasks WHERE list_id = ? AND deleted = 0 AND completed_at IS NOT NULL",
+            (list_id,),
+        ).fetchall()
+        groups: dict[str, list[Any]] = {}
+        for r in rows:
+            groups.setdefault(" ".join(r["title"].split()).casefold(), []).append(r)
+        removed = 0
+        for same in groups.values():
+            if len(same) < 2:
+                continue
+            same.sort(key=lambda r: (r["id"] == keep, r["completed_at"] or "", r["id"]), reverse=True)
+            for r in same[1:]:
+                rev = self._log("tasks", r["id"], "delete", user_id, list_id=list_id, fields=["deleted"])
+                self._update_row("tasks", {"id": r["id"]}, {"deleted": 1}, rev)
+                removed += 1
+        return removed
 
     def _insert_task(self, user_id: str | None, task_id: str, values: dict[str, Any]) -> int:
         completed_at = values.get("completed_at")
@@ -1290,6 +1332,8 @@ class Database(MsTables):
             self._update_row("tasks", {"id": task_id}, apply, rev)
             if apply.get("completed_at") and current["completed_at"] is None:
                 self._repeat(user_id, self.get_task(task_id))
+            if apply.get("completed_at"):
+                self._dedup_done(user_id, list_id, keep=task_id)
             self.conn.execute("COMMIT")
         except Exception:
             self.conn.execute("ROLLBACK")
