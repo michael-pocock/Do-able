@@ -11,6 +11,7 @@ import com.michaelp.doable.data.Repository
 import com.michaelp.doable.net.HaSocket
 import com.michaelp.doable.sync.SyncEngine
 import com.michaelp.doable.sync.SyncWorker
+import com.michaelp.doable.update.AppUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,6 +33,7 @@ class AppContainer(app: Application) {
         .build()
     val socket = HaSocket(http, auth)
     val sync = SyncEngine(db, auth, socket)
+    val updater = AppUpdater(app, http)
     val repo = Repository(db) {
         sync.outboxChanged()
         SyncWorker.syncSoon(app)
@@ -56,7 +58,10 @@ class DoableApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) = startLive()
+            override fun onStart(owner: LifecycleOwner) {
+                startLive()
+                launchIo { container.updater.check() }
+            }
             override fun onStop(owner: LifecycleOwner) {
                 foreground?.cancel()
                 foreground = null
