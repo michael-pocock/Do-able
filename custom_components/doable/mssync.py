@@ -31,8 +31,13 @@ _LOGGER = logging.getLogger(__name__)
 class ListBusy(Exception):
     """Another list switch of the same person is still under way."""
 
-SYNC_INTERVAL = timedelta(minutes=5)
-DEBOUNCE_SECONDS = 20
+# To Do has no push to us, so its changes are read on this timer; ours go out after the debounce.
+SYNC_INTERVAL = timedelta(minutes=2)
+DEBOUNCE_SECONDS = 3
+# Lists of one person read at the same time (Graph allows 4 requests at once per mailbox).
+PARALLEL_LISTS = 4
+# An access token is reused until this long before it expires.
+TOKEN_MARGIN = 120
 MAX_OPS = 400
 # More deletes than this in To Do for one list in one round is treated as a fault, not done.
 MAX_REMOTE_DELETES = 20
@@ -74,8 +79,10 @@ class MsSync:
         self._pending: dict[str, dict[str, Any]] = {}
         self._unsubs: list[Callable[[], None]] = []
         self._debounce: Callable[[], None] | None = None
-        self._syncing = False
+        self._again = False  # something changed while a round was running
         self._rounds: dict[str, asyncio.Task] = {}
+        # Access tokens by person: (the refresh token saved with it, access token, expiry).
+        self._tokens: dict[str, tuple[str, str, float]] = {}
         self._switching: set[str] = set()  # people with a list switch (and the round after it) under way
 
     @property
@@ -116,8 +123,11 @@ class MsSync:
 
     @callback
     def _changed(self) -> None:
-        if self._syncing:
-            return  # our own writes; the next timer round picks up anything else
+        if self._rounds:
+            # Our own writes, or an edit made during the round: either way, run again once
+            # the round is over, so an edit is never left for the timer.
+            self._again = True
+            return
         if self._debounce:
             self._debounce()
 
@@ -318,6 +328,7 @@ class MsSync:
         running = self._rounds.get(user_id)
         if running is not None:
             running.cancel()  # a long round must not hold up unlinking
+        self._tokens.pop(user_id, None)
         async with self._lock(user_id):
             await self.store.async_read("ms_unlink", user_id)
 
@@ -351,7 +362,10 @@ class MsSync:
                 return {"status": "stopped"}
             finally:
                 self._rounds.pop(user_id, None)
-                self._syncing = bool(self._rounds)
+                if not self._rounds and self._again and self._unsubs:
+                    # A round with nothing new makes no writes, so this settles after one more.
+                    self._again = False
+                    self._changed()
 
     async def _round(self, user_id: str) -> dict[str, Any]:
         account = await self.store.async_read("ms_account", user_id)
@@ -360,19 +374,16 @@ class MsSync:
         if account.get("paused"):
             return {"status": "paused"}
         started = time.monotonic()
-        self._syncing = True
+        had_token = user_id in self._tokens
         try:
-            session = async_get_clientsession(self.hass)
-            token = await msgraph.refresh(session, self.tenant, self.client_id, account["refresh_token"])
-            if token.get("refresh_token") and token["refresh_token"] != account["refresh_token"]:
-                await self.store.async_read("ms_set_token", user_id, token["refresh_token"])
-            client = GraphClient(session, token["access_token"], str(self.tz))
-            await self._sync_lists(user_id, client)
-            problems: list[str] = []
-            for pair in await self.store.async_read("ms_list_maps", user_id):
-                problem = await self._sync_list(user_id, client, pair)
-                if problem:
-                    problems.append(problem)
+            try:
+                problems = await self._run(user_id, account, cached=True)
+            except AuthError:
+                if not had_token:
+                    raise
+                # The saved access token was refused before it expired: get a new one once.
+                self._tokens.pop(user_id, None)
+                problems = await self._run(user_id, account, cached=False)
         except AuthError as err:
             _LOGGER.warning("Microsoft sign-in for a Do-able user needs renewing: %s", err)
             await self.store.async_read("ms_set_status", user_id, None, "sign_in_again")
@@ -381,8 +392,6 @@ class MsSync:
             _LOGGER.warning("Microsoft To Do sync failed: %s", err)
             await self.store.async_read("ms_set_status", user_id, None, str(err)[:200])
             return {"status": "error", "error": str(err)[:200]}
-        finally:
-            self._syncing = False
         if problems:
             await self.store.async_read("ms_set_status", user_id, _now(), "; ".join(problems)[:200])
             _LOGGER.info("Microsoft To Do round took %.1fs: %s", time.monotonic() - started, problems)
@@ -390,6 +399,47 @@ class MsSync:
         await self.store.async_read("ms_set_status", user_id, _now(), None)
         _LOGGER.debug("Microsoft To Do round took %.1fs", time.monotonic() - started)
         return {"status": "ok"}
+
+    async def _run(self, user_id: str, account: dict[str, Any], cached: bool) -> list[str]:
+        """The lists step, then every paired list, up to PARALLEL_LISTS at once. Returns problems."""
+        session = async_get_clientsession(self.hass)
+        client = GraphClient(session, await self._access_token(user_id, account, cached), str(self.tz))
+        await self._sync_lists(user_id, client)
+        pairs = await self.store.async_read("ms_list_maps", user_id)
+        gate = asyncio.Semaphore(PARALLEL_LISTS)
+
+        async def one(pair: dict[str, Any]) -> str | None:
+            async with gate:
+                return await self._sync_list(user_id, client, pair)
+
+        # Every list finishes its own round (none is stopped halfway by another's error);
+        # then the first error, a sign-in error before others, fails the round as before.
+        results = await asyncio.gather(*(one(p) for p in pairs), return_exceptions=True)
+        errors = [r for r in results if isinstance(r, BaseException)]
+        if errors:
+            raise next((e for e in errors if isinstance(e, AuthError)), errors[0])
+        return [r for r in results if r]
+
+    async def _access_token(self, user_id: str, account: dict[str, Any], cached: bool) -> str:
+        """An access token for the person: the saved one while it is valid, else a new one."""
+        saved = self._tokens.get(user_id)
+        if cached and saved and saved[0] == account["refresh_token"] and saved[2] > time.monotonic():
+            return saved[1]
+        session = async_get_clientsession(self.hass)
+        token = await msgraph.refresh(session, self.tenant, self.client_id, account["refresh_token"])
+        refresh_token = token.get("refresh_token") or account["refresh_token"]
+        if refresh_token != account["refresh_token"]:
+            await self.store.async_read("ms_set_token", user_id, refresh_token)
+        account["refresh_token"] = refresh_token
+        try:
+            lifetime = float(token.get("expires_in", 0))
+        except (TypeError, ValueError):
+            lifetime = 0
+        if lifetime > TOKEN_MARGIN:
+            self._tokens[user_id] = (refresh_token, token["access_token"], time.monotonic() + lifetime - TOKEN_MARGIN)
+        else:
+            self._tokens.pop(user_id, None)
+        return token["access_token"]
 
     async def _mutate(self, user_id: str, rnd: _Round) -> None:
         """Apply the round's local ops; remember the revision each op produced for its task."""
