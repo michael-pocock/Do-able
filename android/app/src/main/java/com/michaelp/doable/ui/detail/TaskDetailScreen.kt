@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -101,6 +102,11 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
     val inMyDay = myDay?.date == repo.today()
     val listName = lists.firstOrNull { it.id == t.listId }?.name ?: ""
     val shopping = lists.firstOrNull { it.id == t.listId }?.kind == "shopping"
+    val listMembers by remember(t.listId) { dao.observeMembers(t.listId) }.collectAsState(initial = emptyList())
+    val usersJson by remember { dao.observeMeta(com.michaelp.doable.data.Repository.META_USERS) }.collectAsState(initial = null)
+    val myId by remember { dao.observeMeta(com.michaelp.doable.data.Repository.META_USER_ID) }.collectAsState(initial = null)
+    val names = remember(usersJson) { com.michaelp.doable.sync.Person.parse(usersJson).associate { it.id to it.name } }
+    var assignMenu by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -150,6 +156,27 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
 
             if (shopping) {
                 Card { QuantityField(t.quantity) { app.launchIo { repo.setQuantity(t.id, it) } } }
+            }
+
+            // Shared lists: assign the task to one of the list's members.
+            if (listMembers.size > 1 || t.assignee != null) Card {
+                fun name(id: String) = if (id == myId) "me" else names[id] ?: "someone"
+                Box {
+                    Option(
+                        Icons.Filled.Person,
+                        t.assignee?.let { "Assigned to " + name(it) } ?: "Assign to",
+                        t.assignee != null,
+                        onClear = t.assignee?.let { { app.launchIo { repo.setAssignee(t.id, null) } } },
+                    ) { assignMenu = true }
+                    DropdownMenu(expanded = assignMenu, onDismissRequest = { assignMenu = false }) {
+                        listMembers.sortedBy { if (it.userId == myId) "" else names[it.userId] ?: it.userId }.forEach { m ->
+                            DropdownMenuItem(
+                                text = { Text(if (m.userId == myId) "Me" else names[m.userId] ?: "Someone") },
+                                onClick = { assignMenu = false; app.launchIo { repo.setAssignee(t.id, m.userId) } },
+                            )
+                        }
+                    }
+                }
             }
 
             if (!shopping) Card {

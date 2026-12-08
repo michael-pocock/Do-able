@@ -1,6 +1,7 @@
 package com.michaelp.doable.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -15,8 +16,15 @@ import com.michaelp.doable.ui.tasks.RecycleBinScreen
 import com.michaelp.doable.ui.tasks.TaskListScreen
 
 @Composable
-fun DoableNav(app: DoableApp) {
+fun DoableNav(app: DoableApp, openRoute: String? = null, onOpened: () -> Unit = {}) {
     val nav = rememberNavController()
+    // Opened from a notification: show that task or list on top of Home.
+    LaunchedEffect(openRoute) {
+        val route = openRoute ?: return@LaunchedEffect
+        val (kind, id) = route.split("/", limit = 2)
+        if (kind == "task") nav.navigate("task/$id") else nav.navigate("list/${ListKind.LIST.name}/$id")
+        onOpened()
+    }
     NavHost(nav, startDestination = "home") {
         composable("home") {
             HomeScreen(

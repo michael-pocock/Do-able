@@ -74,6 +74,7 @@ object ServerRows {
                 "list_id" -> r.copy(listId = s?.content ?: r.listId)
                 "completed_at" -> r.copy(completedAt = s?.content)
                 "quantity" -> r.copy(quantity = s?.content)
+                "assignee" -> r.copy(assignee = s?.content)
                 else -> r
             }
         }

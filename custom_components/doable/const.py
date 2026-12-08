@@ -9,6 +9,8 @@ DB_FILENAME = "doable.db"
 
 # Sent with the set of list ids that changed, after every committed write.
 SIGNAL_CHANGED = f"{DOMAIN}_changed"
+# Shared activity to tell people about (assigned to them, completed in a shared list).
+SIGNAL_ACTIVITY = f"{DOMAIN}_activity"
 
 # Changes log and idempotency records older than this are pruned.
 RETENTION_DAYS = 90

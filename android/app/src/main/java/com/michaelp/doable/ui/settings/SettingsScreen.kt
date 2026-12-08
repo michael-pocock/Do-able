@@ -42,6 +42,10 @@ import com.michaelp.doable.sync.DefaultSharing
 import com.michaelp.doable.sync.Person
 import com.michaelp.doable.ui.theme.DoableColors
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /** Settings: Microsoft To Do sync, and who new lists are shared with. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -55,14 +59,31 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
     val myId by remember { app.container.repo.dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
     val people = Person.parse(cached).filter { it.id != myId }
     var sharing by remember { mutableStateOf<DefaultSharing?>(null) }
+    // Shared-activity notifications through the HA Companion app; both on unless switched off.
+    var notifyAssigned by remember { mutableStateOf<Boolean?>(null) }
+    var notifyCompleted by remember { mutableStateOf<Boolean?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(online) {
         if (!online) return@LaunchedEffect
         runCatching { sync.users() }
-        runCatching { sync.defaultSharing() }
-            .onSuccess { sharing = it; error = null }
+        runCatching { sync.settings() }
+            .onSuccess { s ->
+                sharing = DefaultSharing.parse(s)
+                notifyAssigned = s.flag(NOTIFY_ASSIGNED)
+                notifyCompleted = s.flag(NOTIFY_COMPLETED)
+                error = null
+            }
             .onFailure { error = "Couldn't load your settings." }
+    }
+
+    fun saveFlag(key: String, value: Boolean, set: (Boolean?) -> Unit, before: Boolean?) {
+        set(value)
+        scope.launch {
+            runCatching { sync.setSettings(mapOf(key to JsonPrimitive(value))) }
+                .onSuccess { error = null }
+                .onFailure { set(before); error = "Couldn't save. Connect to Home Assistant and try again." }
+        }
     }
 
     fun save(next: DefaultSharing) {
@@ -96,6 +117,22 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
                 }
                 HorizontalDivider()
+            }
+            item { SectionTitle("Notifications") }
+            item {
+                SwitchRow(
+                    "When a task is assigned to me",
+                    "Sent to the Home Assistant app on your phone.",
+                    notifyAssigned, online,
+                ) { saveFlag(NOTIFY_ASSIGNED, it, { v -> notifyAssigned = v }, notifyAssigned) }
+            }
+            item {
+                SwitchRow(
+                    "When someone completes a task in a shared list",
+                    "Tasks ticked off close together come as one notification.",
+                    notifyCompleted, online,
+                ) { saveFlag(NOTIFY_COMPLETED, it, { v -> notifyCompleted = v }, notifyCompleted) }
+                HorizontalDivider(Modifier.padding(top = 8.dp))
             }
             item {
                 Text(
@@ -161,5 +198,41 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
                 error?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(20.dp)) } }
             }
         }
+    }
+}
+
+private const val NOTIFY_ASSIGNED = "notify_assigned"
+private const val NOTIFY_COMPLETED = "notify_completed"
+
+/** A yes/no setting that is on unless it was switched off. */
+private fun JsonObject.flag(key: String): Boolean =
+    runCatching { this[key]?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = DoableColors.Accent,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun SwitchRow(title: String, detail: String, checked: Boolean?, online: Boolean, onChange: (Boolean) -> Unit) {
+    val enabled = online && checked != null
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp)
+            .clickable(enabled = enabled) { onChange(checked != true) }
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = DoableColors.Muted)
+        }
+        Switch(checked = checked == true, onCheckedChange = onChange, enabled = enabled)
     }
 }

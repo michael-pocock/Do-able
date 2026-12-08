@@ -10,7 +10,7 @@ from typing import Any, TypeVar
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .const import SIGNAL_CHANGED
+from .const import SIGNAL_ACTIVITY, SIGNAL_CHANGED
 from .db import Database
 
 T = TypeVar("T")
@@ -48,15 +48,24 @@ class DoableStore:
         assert self._db is not None
         db = self._db
 
-        def run() -> tuple[Any, set[str], bool]:
+        def run() -> tuple[Any, set[str], bool, list[dict[str, Any]]]:
             before = db.rev
-            result = getattr(db, method)(*args)
-            touched = set(db.touched_lists) if db.rev != before else set()
-            return result, touched, db.rev != before
+            db.activity = []
+            try:
+                result = getattr(db, method)(*args)
+            except Exception:
+                db.activity = []
+                raise
+            changed = db.rev != before
+            touched = set(db.touched_lists) if changed else set()
+            activity = list(db.activity) if changed else []
+            return result, touched, changed, activity
 
-        result, touched, changed = await self._run_raw(run)
+        result, touched, changed, activity = await self._run_raw(run)
         if changed:
             self._announce(touched)
+        if activity:
+            async_dispatcher_send(self.hass, SIGNAL_ACTIVITY, activity)
         return result
 
     @callback
