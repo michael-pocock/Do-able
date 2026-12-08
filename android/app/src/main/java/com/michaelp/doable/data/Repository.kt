@@ -77,6 +77,14 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         queue("list", "update", id, mapOf("kind" to str(kind)), mapOf("kind" to str(current.kind)))
     }
 
+    /** Switches the list setting that keeps only the latest completed item of each name. */
+    suspend fun setListDedup(id: String, on: Boolean) = db.withTransaction {
+        val current = dao.list(id) ?: return@withTransaction
+        if (current.dedupDone == on) return@withTransaction
+        dao.upsertLists(listOf(current.copy(dedupDone = on)))
+        queue("list", "update", id, mapOf("dedup_done" to JsonPrimitive(on)), mapOf("dedup_done" to JsonPrimitive(current.dedupDone)))
+    }
+
     /** Items bought before in my shopping lists, for quick typing: the latest quantity of each name. */
     suspend fun shoppingSuggestions(prefix: String): List<Pair<String, String?>> {
         val p = prefix.trim()

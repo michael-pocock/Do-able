@@ -53,7 +53,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -185,6 +187,7 @@ fun TaskListScreen(
     // Whether this list syncs with Microsoft To Do (known only when linked and connected).
     var msList by remember(listId) { mutableStateOf<MsList?>(null) }
     var confirmStopSync by remember { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(listId, isOwner) {
         if (kind == ListKind.LIST && listId != null && isOwner) {
             msList = withContext(Dispatchers.IO) {
@@ -300,12 +303,7 @@ fun TaskListScreen(
                                 if (!isInbox) {
                                     MenuItem("Rename list") { menu = false; rename = true }
                                 }
-                                if (!isInbox) {
-                                    MenuItem(if (shopping) "Change to task list" else "Change to shopping list") {
-                                        menu = false
-                                        app.launchIo { repo.setListKind(listId!!, if (shopping) "tasks" else "shopping") }
-                                    }
-                                }
+                                MenuItem("List settings") { menu = false; settingsOpen = true }
                                 MenuItem("Sort by") { menu = false; pickSort = true }
                                 MenuItem("Reorder tasks") {
                                     menu = false
@@ -314,13 +312,6 @@ fun TaskListScreen(
                                 }
                                 MenuItem("Send a copy") { menu = false; sendCopy(context, title, tasks) }
                                 MenuItem("Recycle bin") { menu = false; openBin(listId!!) }
-                                msList?.let { l ->
-                                    if (l.synced) {
-                                        MenuItem("Stop syncing with To Do") { menu = false; confirmStopSync = true }
-                                    } else {
-                                        MenuItem("Sync with To Do") { menu = false; setListSync(true) }
-                                    }
-                                }
                                 if (!isInbox) {
                                     MenuItem("Duplicate list") {
                                         menu = false
@@ -510,6 +501,45 @@ fun TaskListScreen(
             },
             confirmButton = {},
             dismissButton = { TextButton(onClick = { pickTarget = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (settingsOpen && list != null) {
+        val l = list!!
+        AlertDialog(
+            onDismissRequest = { settingsOpen = false },
+            title = { Text("List settings") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (l.inboxOf == null) {
+                        Text("Type", fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            listOf("tasks" to "Tasks", "shopping" to "Shopping").forEach { (key, label) ->
+                                Row(
+                                    Modifier.clickable { app.launchIo { repo.setListKind(l.id, key) } }.padding(end = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = l.kind == key, onClick = { app.launchIo { repo.setListKind(l.id, key) } })
+                                    Text(label)
+                                }
+                            }
+                        }
+                    }
+                    msList?.let { m ->
+                        SettingSwitch(
+                            "Sync with Microsoft To Do",
+                            if (m.synced) "Switch off to keep this list in Do-able only." else "Switch on to keep it in step with To Do.",
+                            m.synced,
+                        ) { on -> if (on) setListSync(true) else confirmStopSync = true }
+                    }
+                    SettingSwitch(
+                        "Remove duplicate completed items",
+                        "Keeps only the latest completed item of each name. Items still to do are never touched.",
+                        l.dedupDone,
+                    ) { on -> app.launchIo { repo.setListDedup(l.id, on) } }
+                }
+            },
+            confirmButton = { TextButton(onClick = { settingsOpen = false }) { Text("Done") } },
         )
     }
 
@@ -798,6 +828,17 @@ private fun AddTaskBar(
             )
         }
       }
+    }
+}
+
+@Composable
+private fun SettingSwitch(label: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, fontWeight = FontWeight.SemiBold)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = DoableColors.Muted)
+        }
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 

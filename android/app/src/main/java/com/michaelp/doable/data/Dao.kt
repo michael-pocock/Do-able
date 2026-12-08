@@ -302,7 +302,7 @@ interface DoableDao {
         ReminderEntity::class, MyDayEntity::class, ListPrefEntity::class,
         OutboxEntity::class, NoticeEntity::class, MetaEntity::class, GroupEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -324,6 +324,13 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `lists` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'tasks'")
                 db.execSQL("ALTER TABLE `tasks` ADD COLUMN `quantity` TEXT")
+            }
+        }
+
+        /** Version 4 adds the list setting that removes duplicate completed items. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `lists` ADD COLUMN `dedup_done` INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

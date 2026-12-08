@@ -39,6 +39,7 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Tasks | Notes | `notes` (plain text, links clickable) | 1 |
 | Tasks | Categories (coloured tags) | Shared category set per household | 2 |
 | Shopping | Shopping lists: items with a quantity ("16 oz", "2"), + and − for whole numbers, "Purchased" section (ticked items, which also feed autofill), sort by quantity (most first) instead of due date or My Day, quick entry ("2 milk", "milk x2", "16 oz milk") and autofill from items bought before | `lists.kind` = `shopping`, `tasks.quantity` (free text, up to 32 characters); schema 6. Due date, reminder, repeat, My Day and steps are hidden (kept, not deleted). The Tasks list is always a task list | 1 |
+| Lists | List settings (from the list menu): type (Tasks or Shopping), Sync with Microsoft To Do, and Remove duplicate completed items | `lists.dedup_done` (schema 7). When on, the server keeps only the latest completed task of each name (case and spacing ignored; quantity is a separate field so it never matters) and moves the rest to the recycle bin; it runs when the setting is switched on and whenever a task is completed or moved in. Open tasks are never touched. Completed tasks don't count toward To Do sync's 20-delete safety limit | 1 |
 | Shopping | Aisle grouping, in the shop's walking order | Later; only for native lists that don't sync with To Do | 3 |
 | Tasks | File attachments (To Do: up to 25 MB) | Stored under `/config/doable/files/`, 25 MB limit | 3 |
 | Tasks | Move task to another list | `list_id` change | 1 |
@@ -122,7 +123,7 @@ Data lives in one SQLite file in HA's config folder (`/config/doable.db`, WAL mo
 
 | Table | Key fields | Notes |
 | --- | --- | --- |
-| `lists` | id, name, icon, color, owner_id, inbox_of, expose_entity, kind, created_at, rev, deleted | Shared data; `deleted` is a tombstone so offline phones learn about deletes |
+| `lists` | id, name, icon, color, owner_id, inbox_of, expose_entity, kind, dedup_done, created_at, rev, deleted | Shared data; `deleted` is a tombstone so offline phones learn about deletes |
 | `list_members` | list_id, user_id, role, rev, removed | Role is `owner` or `member`; user_id is the HA user id; `removed` is kept so the removed person's phone learns about it |
 | `list_prefs` | user_id, list_id, group_id, position, sort, show_completed, rev | Per-user view of a list |
 | `groups` | user_id, id, name, position, rev, deleted | List groups (folders) are personal, as in To Do; deleting one moves its lists out. Added in schema 2 |
