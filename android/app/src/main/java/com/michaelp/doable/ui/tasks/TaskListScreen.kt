@@ -16,7 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -422,18 +421,7 @@ fun TaskListScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(if (completedOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = onTint)
-                            Text((if (shopping) "In cart " else "Completed ") + done.size, fontWeight = FontWeight.SemiBold, color = onTint)
-                            if (shopping) {
-                                Spacer(Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    val ids = done.map { it.id }
-                                    app.launchIo { repo.deleteTasks(ids) }
-                                    scope.launch {
-                                        val r = snackbar.showSnackbar("Cleared ${ids.size} ticked", actionLabel = "Undo", withDismissAction = true)
-                                        if (r == SnackbarResult.ActionPerformed) app.launchIo { repo.restoreTasks(ids) }
-                                    }
-                                }) { Text("Clear ticked", color = onTint) }
-                            }
+                            Text((if (shopping) "Purchased " else "Completed ") + done.size, fontWeight = FontWeight.SemiBold, color = onTint)
                         }
                     }
                     if (completedOpen) items(done, key = { it.id }) {
