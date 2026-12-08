@@ -75,7 +75,10 @@ class DoableApp : Application() {
         if (container.auth.baseUrl == null) return
         SyncWorker.schedulePeriodic(this)
         val scope = foreground ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also { foreground = it }
-        container.sync.startLive(scope)
+        scope.launch {
+            container.repo.resendHomeLayoutOnce()
+            container.sync.startLive(scope)
+        }
     }
 
     fun launchIo(block: suspend CoroutineScope.() -> Unit) {

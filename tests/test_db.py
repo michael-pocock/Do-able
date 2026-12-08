@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+import sqlite3
 
 from custom_components.doable.db import Database, next_occurrence_id
 
@@ -597,3 +598,41 @@ def test_migrates_schema_1_to_latest(tmp_path):
     assert second.ms_linked_users() == []
     assert run(second, ANNA, op("group", "create", new_id(), {"name": "x"}))["status"] == "applied"
     second.close()
+
+
+def test_group_moves_with_position_only(db):
+    """Reordering Home sends a group just its new position; that must not fail the batch."""
+    group = new_id()
+    list_id = make_list(db)
+    run(db, ANNA, op("group", "create", group, {"name": "Shopping", "position": "a"}))
+    result = db.mutate(ANNA, new_id(), [
+        op("group", "update", group, {"position": "b"}),
+        op("list_pref", "update", list_id, {"group_id": group, "position": "c"}),
+    ])
+    assert [r["status"] for r in result["results"]] == ["applied", "applied"]
+    groups = db.bootstrap(ANNA)["groups"]
+    assert (groups[0]["name"], groups[0]["position"]) == ("Shopping", "b")
+    assert db.bootstrap(ANNA)["list_prefs"][0]["group_id"] == group
+
+
+def test_restoring_a_group_keeps_its_name(db):
+    group = new_id()
+    run(db, ANNA, op("group", "create", group, {"name": "Shopping"}))
+    run(db, ANNA, op("group", "delete", group))
+    assert run(db, ANNA, op("group", "restore", group))["status"] == "applied"
+    assert db.bootstrap(ANNA)["groups"][0]["name"] == "Shopping"
+
+
+def test_a_failing_op_does_not_sink_the_batch(db, monkeypatch):
+    list_id = make_list(db)
+
+    def broken(*args):
+        raise sqlite3.IntegrityError("NOT NULL constraint failed")
+
+    monkeypatch.setattr(db, "_op_group", broken)
+    result = db.mutate(ANNA, new_id(), [
+        op("group", "update", new_id(), {"position": "b"}),
+        op("list_pref", "update", list_id, {"position": "c"}),
+    ])
+    assert [r["status"] for r in result["results"]] == ["error", "applied"]
+    assert db.bootstrap(ANNA)["list_prefs"][0]["position"] == "c"
