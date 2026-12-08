@@ -63,11 +63,13 @@ class AppUpdater(private val context: Context, private val http: OkHttpClient) {
             }.onFailure { Log.i(TAG, "Update check failed: ${it.message}") }
             // A failed check keeps what an earlier one found.
             if (fetched.isFailure) return@withContext Outcome.FAILED.also { show(cached()) }
-            fetched.getOrNull().also { found ->
+            // A new release gets its APK a few minutes after it appears: until then, look again
+            // at the next opening instead of waiting out the gap between checks.
+            fetched.getOrNull()?.also { found ->
                 prefs.edit().putLong(LAST_CHECK, now)
-                    .putString(SEEN_VERSION, found?.version).putString(SEEN_URL, found?.apkUrl).putString(SEEN_SHA, found?.sha256)
+                    .putString(SEEN_VERSION, found.version).putString(SEEN_URL, found.apkUrl).putString(SEEN_SHA, found.sha256)
                     .apply()
-            }
+            } ?: cached()
         }
         if (show(release)) Outcome.AVAILABLE else Outcome.UP_TO_DATE
     }
@@ -172,7 +174,7 @@ class AppUpdater(private val context: Context, private val http: OkHttpClient) {
         private const val SEEN_VERSION = "seen_version"
         private const val SEEN_URL = "seen_url"
         private const val SEEN_SHA = "seen_sha"
-        private const val CHECK_EVERY_MS = 6 * 60 * 60 * 1000L
+        private const val CHECK_EVERY_MS = 15 * 60 * 1000L
     }
 }
 
