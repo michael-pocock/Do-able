@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 import voluptuous as vol
@@ -136,8 +137,37 @@ async def ws_subscribe(hass, connection, msg) -> None:
 async def ws_mutate(hass, connection, msg) -> None:
     """Apply a batch of changes. Each op is applied, in conflict, or refused."""
     user_id = _user_id(connection)
-    result = await _store(hass).async_write("mutate", user_id, msg["client_id"], msg["ops"])
+    store = _store(hass)
+    result = await store.async_write("mutate", user_id, msg["client_id"], msg["ops"])
+    created = [
+        op["id"] for op, res in zip(msg["ops"], result.get("results", []), strict=False)
+        if op["op"] == "create" and op["entity"] == "list" and res.get("status") == "applied"
+    ]
+    if created:
+        await _default_share(hass, user_id, created)
     connection.send_result(msg["id"], result)
+
+
+async def _default_share(hass, user_id: str, list_ids: list[str]) -> None:
+    """Share lists the person just made with the people in their default sharing setting.
+
+    Only lists made from an app (here), not ones Microsoft To Do sync brings in. People who are
+    no longer in the household are skipped; a list that can't be shared is left as it is.
+    """
+    store = _store(hass)
+    settings = await store.async_read("settings", user_id)
+    wanted = settings.get("default_share_users")
+    if not settings.get("default_share") or not isinstance(wanted, list):
+        return
+    allowed = {u["id"] for u in await _people(hass)}
+    users = [u for u in wanted if isinstance(u, str) and u in allowed and u != user_id]
+    if not users:
+        return
+    for list_id in list_ids:
+        try:
+            await store.async_write("share", user_id, list_id, users, None)
+        except OpError as err:
+            logging.getLogger(__name__).debug("Default sharing skipped for a new list: %s", err)
 
 
 @websocket_api.websocket_command(

@@ -280,3 +280,28 @@ async def test_recycle_bin(hass, setup, make_client):
     assert [s["id"] for s in changes["steps"]] == [step_id]
     bin_ = (await anna.ok("doable/deleted_tasks", list_id=list_id))["tasks"]
     assert [t["title"] for t in bin_] == ["Eggs"]
+
+
+async def test_default_sharing_for_new_lists(hass, setup, make_client):
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    eve = await make_client("Eve")
+    await anna.ok("doable/settings", values={"default_share": True, "default_share_users": [ben.user.id, "not-a-person", anna.user.id]})
+
+    # A new list of Anna's goes to Ben at once; unknown ids and Anna herself are skipped.
+    list_id = await make_list(anna)
+    boot = await ben.ok("doable/bootstrap")
+    assert list_id in {lst["id"] for lst in boot["lists"]}
+    members = {m["user_id"] for m in boot["members"] if m["list_id"] == list_id}
+    assert members == {anna.user.id, ben.user.id}
+    assert list_id not in {lst["id"] for lst in (await eve.ok("doable/bootstrap"))["lists"]}
+
+    # Anna's setting never shares lists other people make.
+    eve_list = await make_list(eve, "Eve's")
+    assert eve_list not in {lst["id"] for lst in (await ben.ok("doable/bootstrap"))["lists"]}
+
+    # Switched off: new lists stay private, the people chosen are kept for next time.
+    await anna.ok("doable/settings", values={"default_share": False})
+    private = await make_list(anna, "Private")
+    assert private not in {lst["id"] for lst in (await ben.ok("doable/bootstrap"))["lists"]}
+    assert (await anna.ok("doable/settings"))["settings"]["default_share_users"][0] == ben.user.id
