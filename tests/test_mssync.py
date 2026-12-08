@@ -1009,3 +1009,104 @@ async def test_shopping_quantity_travels_in_the_title(hass, graph):
     graph.writes.clear()
     await round_(hass, user)
     assert graph.writes == []
+
+
+async def test_edit_during_a_round_goes_out_right_after(hass, graph, monkeypatch):
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    from homeassistant.util import dt as dt_util
+
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    await link(hass, user)
+    await round_(hass, user)
+    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await write(hass, user, op("create", "task", new_id(), {"list_id": inbox, "title": "First"}))
+    sync = hass.data[MS_SYNC]
+    if sync._debounce:  # start this round by hand instead
+        sync._debounce()
+        sync._debounce = None
+
+    # While the round sends "First" to To Do, the person adds "Second": the round has already
+    # read its tasks, so "Second" must go out in a round straight after, not wait for the timer.
+    real = graph.request
+    added = False
+
+    async def request(method, url, body=None):
+        nonlocal added
+        if method == "POST" and not added:
+            added = True
+            await write(hass, user, op("create", "task", new_id(), {"list_id": inbox, "title": "Second"}))
+        return await real(method, url, body)
+
+    monkeypatch.setattr(graph, "request", request)
+    await round_(hass, user)
+    remote_inbox = next(iter(graph.lists))
+    assert graph.titles(remote_inbox) == ["First"]
+    assert sync._debounce is not None
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=mssync.DEBOUNCE_SECONDS + 1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert graph.titles(remote_inbox) == ["First", "Second"]
+
+
+async def test_access_token_is_reused_until_refused(hass, graph, monkeypatch):
+    calls = []
+
+    async def refresh(session, tenant, client_id, token):
+        calls.append(token)
+        return {"access_token": f"at{len(calls)}", "refresh_token": f"rt{len(calls)}", "expires_in": 3600}
+
+    monkeypatch.setattr(msgraph, "refresh", refresh)
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    await link(hass, user)
+    await round_(hass, user)
+    await round_(hass, user)
+    assert calls == ["rt"]  # one sign-in for both rounds
+    assert (await hass.data[DOMAIN].async_read("ms_account", user))["refresh_token"] == "rt1"
+
+    # Microsoft refuses the saved token early: the round gets a new one and still succeeds.
+    real = graph.get_all
+    refused = False
+
+    async def get_all(url):
+        nonlocal refused
+        if not refused:
+            refused = True
+            raise msgraph.AuthError(401, "InvalidAuthenticationToken", "expired")
+        return await real(url)
+
+    monkeypatch.setattr(graph, "get_all", get_all)
+    await round_(hass, user)
+    assert calls == ["rt", "rt1"]
+
+    # Unlinking forgets the token.
+    await hass.data[MS_SYNC].async_unlink(user)
+    assert user not in hass.data[MS_SYNC]._tokens
+
+
+async def test_lists_sync_at_the_same_time(hass, graph, monkeypatch):
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    for name in ("Costco", "Garden", "Work"):
+        graph.add_task(graph.add_list(name), f"{name} task")
+    await link(hass, user)
+    real = graph.get_all
+    running = peak = 0
+
+    async def get_all(url):
+        nonlocal running, peak
+        if "delta" not in url:
+            return await real(url)
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return await real(url)
+
+    monkeypatch.setattr(graph, "get_all", get_all)
+    await round_(hass, user)
+    assert peak == 4
+    names = await lists_by_name(hass, user)
+    for name in ("Costco", "Garden", "Work"):
+        assert list(await local_tasks(hass, user, names[name])) == [f"{name} task"]
