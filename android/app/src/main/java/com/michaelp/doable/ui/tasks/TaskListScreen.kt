@@ -741,11 +741,11 @@ private fun QuantityTag(app: DoableApp, task: TaskRow) {
     val count = ShoppingEntry.count(task.quantity)
     if (count != null && !task.done) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, if (count > 1) "${count - 1}" else null) } }) {
+            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, ShoppingEntry.step(task.quantity, -1)) } }) {
                 Icon(Icons.Filled.Remove, "One fewer", tint = DoableColors.Muted)
             }
-            Text("$count", fontWeight = FontWeight.SemiBold)
-            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, "${count + 1}") } }) {
+            Text(task.quantity ?: "$count", fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, ShoppingEntry.step(task.quantity, 1)) } }) {
                 Icon(Icons.Filled.Add, "One more", tint = DoableColors.Muted)
             }
         }

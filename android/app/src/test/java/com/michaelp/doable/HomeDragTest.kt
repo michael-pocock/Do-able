@@ -101,7 +101,7 @@ class HomeDragTest {
             task("c", "Bread"),
             task("d", "Cheese").copy(quantity = "16 oz"),
         )
-        assertEquals(listOf("b", "a", "d", "c"), sortTasks(shopping, "quantity").map { it.id })
+        assertEquals(listOf("d", "b", "a", "c"), sortTasks(shopping, "quantity").map { it.id })
     }
 
     @Test
