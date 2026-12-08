@@ -8,6 +8,7 @@ import com.michaelp.doable.DoableApp
 import com.michaelp.doable.ui.detail.TaskDetailScreen
 import com.michaelp.doable.ui.home.HomeScreen
 import com.michaelp.doable.ui.ms.MicrosoftScreen
+import com.michaelp.doable.ui.settings.SettingsScreen
 import com.michaelp.doable.ui.share.ShareScreen
 import com.michaelp.doable.ui.tasks.ListKind
 import com.michaelp.doable.ui.tasks.RecycleBinScreen
@@ -21,8 +22,11 @@ fun DoableNav(app: DoableApp) {
             HomeScreen(
                 app = app,
                 openList = { kind, id -> nav.navigate("list/${kind.name}/${id ?: "-"}") },
-                openMicrosoft = { nav.navigate("microsoft") },
+                openSettings = { nav.navigate("settings") },
             )
+        }
+        composable("settings") {
+            SettingsScreen(app = app, back = { nav.popBackStack() }, openMicrosoft = { nav.navigate("microsoft") })
         }
         composable("microsoft") { MicrosoftScreen(app = app, back = { nav.popBackStack() }) }
         composable("list/{kind}/{id}") { entry ->

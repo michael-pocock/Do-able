@@ -93,7 +93,7 @@ fun homeEntries(lists: List<ListRow>, groups: List<GroupEntity>): List<HomeEntry
 private const val META_COLLAPSED = "collapsed_groups"
 
 @Composable
-fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openMicrosoft: () -> Unit = {}) {
+fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettings: () -> Unit = {}) {
     val repo = app.container.repo
     val lists by remember { repo.lists() }.collectAsState(initial = emptyList())
     val groups by remember { repo.groups() }.collectAsState(initial = emptyList())
@@ -223,7 +223,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openMicros
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(text = { Text("Microsoft To Do sync") }, onClick = { menu = false; openMicrosoft() })
+                            DropdownMenuItem(text = { Text("Settings") }, onClick = { menu = false; openSettings() })
                             DropdownMenuItem(text = { Text("Sign out") }, onClick = { menu = false; confirmSignOut = true })
                         }
                     }

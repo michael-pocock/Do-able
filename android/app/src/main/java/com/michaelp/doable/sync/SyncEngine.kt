@@ -206,6 +206,18 @@ class SyncEngine(
         }
     }
 
+    /** My default sharing for new lists, from my HA settings. Needs a connection. */
+    suspend fun defaultSharing(): DefaultSharing {
+        ensureConnected()
+        return DefaultSharing.parse(socket.call("doable/settings").jsonObject["settings"] as? JsonObject)
+    }
+
+    /** Saves my default sharing for new lists (the server applies it when a new list arrives). */
+    suspend fun setDefaultSharing(sharing: DefaultSharing) {
+        ensureConnected()
+        socket.call("doable/settings", mapOf("values" to JsonObject(sharing.toValues())))
+    }
+
     /** Leaves a list someone else shared with me; it disappears from this phone at once. */
     suspend fun leave(listId: String) = runLock.withLock {
         ensureConnected()
