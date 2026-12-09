@@ -1137,3 +1137,16 @@ async def test_pull_to_refresh_syncs_one_list(hass, graph, make_client):  # noqa
     await write(hass, user, op("create", "list", local, {"name": "Only here"}))
     await hass.data[DOMAIN].async_read("ms_set_choices", user, [("local", local, False)])
     assert await anna.ok("doable/ms/sync", list_id=local) == {"status": "not_synced"}
+
+
+async def test_graph_token_only_sent_to_graph():
+    """A nextLink or deltaLink pointing elsewhere is refused before any request is made."""
+
+    class NoSession:
+        def request(self, *args, **kwargs):
+            raise AssertionError("no request may be made")
+
+    client = msgraph.GraphClient(NoSession(), "secret-token", "UTC")
+    for url in ("https://evil.example/v1.0/me", "https://graph.microsoft.com.evil.example/x"):
+        with pytest.raises(msgraph.GraphError):
+            await client.request("GET", url)
