@@ -39,6 +39,7 @@ class FakeGraph:
         self.reject_titles: set[str] = set()  # PATCHes to tasks with these titles fail with 400
         self.gate: asyncio.Event | None = None  # when set, reads wait for it (a round in progress)
         self.shift_repeat_due = False  # like Graph, move a new repeating task's local-time due a day on
+        self.repeat_on_complete = False  # like To Do, completing a weekly task makes its next occurrence
 
     def add_list(self, name: str, wellknown: str = "none", owner: bool = True) -> str:
         lid = f"L{next(self.ids)}"
@@ -56,6 +57,16 @@ class FakeGraph:
         self.tasks[lid][tid] = task
         self.versions[tid] = next(self.clock)
         return tid
+
+    def next_occurrence(self, lid: str, tid: str) -> str:
+        """What To Do does when a weekly task is completed: a new open task a week on."""
+        task = self.tasks[lid][tid]
+        due = date.fromisoformat(task["dueDateTime"]["dateTime"][:10]) + timedelta(days=7)
+        return self.add_task(
+            lid, task["title"], recurrence=task["recurrence"],
+            dueDateTime={**task["dueDateTime"], "dateTime": f"{due.isoformat()}T00:00:00"},
+            checklistItems=[{**i, "id": f"C{next(self.ids)}", "isChecked": False} for i in task["checklistItems"]],
+        )
 
     def touch(self, tid: str) -> None:
         self.versions[tid] = next(self.clock)
@@ -131,8 +142,11 @@ class FakeGraph:
                 raise GraphError(400, "invalidRequest", "Invalid JSON, Error converting value")
             if "dueDateTime" in body and task.get("recurrence"):
                 body = {k: v for k, v in body.items() if k != "dueDateTime"}  # Graph moves it on instead
+            was_open = task["status"] != "completed"
             self.tasks[lid][tid].update(body)
             self.touch(tid)
+            if self.repeat_on_complete and was_open and task["status"] == "completed" and task.get("recurrence"):
+                self.next_occurrence(lid, tid)
             return self.tasks[lid][tid]
         m = re.match(r"/me/todo/lists/(\w+)/tasks/(\w+)/checklistItems(?:/(\w+))?$", url)
         if m:
@@ -1177,3 +1191,76 @@ async def test_graph_token_only_sent_to_graph():
     for url in ("https://evil.example/v1.0/me", "https://graph.microsoft.com.evil.example/x"):
         with pytest.raises(msgraph.GraphError):
             await client.request("GET", url)
+
+
+async def test_completing_a_repeating_task_makes_one_next_occurrence(hass, graph):
+    """Both sides make the next occurrence of a completed repeating task; they become one task."""
+    graph.repeat_on_complete = True
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    weekly = {"pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["tuesday"]},
+              "range": {"type": "noEnd", "startDate": "2026-12-08"}}
+    graph.add_task(remote_inbox, "Bin day", recurrence=weekly,
+                   dueDateTime={"dateTime": "2026-12-08T00:00:00", "timeZone": "Europe/Berlin"},
+                   checklistItems=[{"id": "C900", "displayName": "Green bin", "isChecked": False}])
+    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await link(hass, user)
+    await round_(hass, user)
+
+    def open_remote():
+        return sorted(t["dueDateTime"]["dateTime"][:10] for t in graph.tasks[remote_inbox].values()
+                      if t["title"] == "Bin day" and t["status"] != "completed")
+
+    async def open_local():
+        tasks = await hass.data[DOMAIN].async_read("list_tasks", inbox)
+        return sorted(t["due"] for t in tasks if t["title"] == "Bin day" and not t["completed_at"])
+
+    async def steps_of_open():
+        tasks = await hass.data[DOMAIN].async_read("list_tasks", inbox)
+        ids = [t["id"] for t in tasks if t["title"] == "Bin day" and not t["completed_at"]]
+        steps = await hass.data[DOMAIN].async_read("_rows_in", "steps", "task_id", ids, True)
+        return [s["title"] for s in steps]
+
+    # Completed in Do-able.
+    bin_day = (await local_tasks(hass, user, inbox))["Bin day"]
+    await write(hass, user, {**op("update", "task", bin_day["id"], {"completed_at": "2026-12-08T09:00:00+00:00"}),
+                             "base": {"completed_at": None}})
+    for _ in range(3):
+        await round_(hass, user)
+    assert open_remote() == ["2026-12-15"]
+    assert await open_local() == ["2026-12-15"]
+    assert await steps_of_open() == ["Green bin"]
+
+    # Completed in To Do.
+    lid, current = next((remote_inbox, t) for t in graph.tasks[remote_inbox].values()
+                        if t["title"] == "Bin day" and t["status"] != "completed")
+    current["status"] = "completed"
+    current["completedDateTime"] = {"dateTime": "2026-12-15T09:00:00", "timeZone": "UTC"}
+    graph.touch(current["id"])
+    graph.next_occurrence(lid, current["id"])
+    for _ in range(3):
+        await round_(hass, user)
+    assert open_remote() == ["2026-12-22"]
+    assert await open_local() == ["2026-12-22"]
+    assert await steps_of_open() == ["Green bin"]
+    graph.writes.clear()
+    await round_(hass, user)
+    assert graph.writes == []
+
+
+async def test_next_occurrence_still_reaches_to_do_if_to_do_makes_none(hass, graph):
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    graph.add_task(remote_inbox, "Bin day", dueDateTime={"dateTime": "2026-12-08T00:00:00", "timeZone": "Europe/Berlin"},
+                   recurrence={"pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["tuesday"]},
+                               "range": {"type": "noEnd", "startDate": "2026-12-08"}})
+    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await link(hass, user)
+    await round_(hass, user)
+    bin_day = (await local_tasks(hass, user, inbox))["Bin day"]
+    await write(hass, user, {**op("update", "task", bin_day["id"], {"completed_at": "2026-12-08T09:00:00+00:00"}),
+                             "base": {"completed_at": None}})
+    await round_(hass, user)
+    await round_(hass, user)
+    open_remote = [t for t in graph.tasks[remote_inbox].values() if t["status"] != "completed"]
+    assert [t["dueDateTime"]["dateTime"][:10] for t in open_remote] == ["2026-12-15"]
