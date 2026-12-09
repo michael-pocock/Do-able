@@ -239,8 +239,11 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
         }
     }
     val context = LocalContext.current
-    // A reminder rings as a notification at its time: ask for both the first time one is set.
-    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // A reminder rings as a notification at its time: ask for both the first time one is set,
+    // the exact-alarm setting straight after the notification prompt is answered.
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) ReminderScheduler.askForExactAlarms(context)
+    }
     if (pickReminder) {
         ReminderDialog(onDismiss = { pickReminder = false }) { at ->
             pickReminder = false
