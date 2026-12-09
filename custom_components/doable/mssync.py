@@ -16,6 +16,8 @@ from typing import Any
 import uuid
 from zoneinfo import ZoneInfo
 
+import aiohttp
+
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
@@ -179,7 +181,7 @@ class MsSync:
         async def wait() -> None:
             try:
                 token = await msgraph.poll_device_code(session, self.tenant, self.client_id, device)
-            except (GraphError, OSError, TimeoutError) as err:
+            except (GraphError, aiohttp.ClientError, OSError, TimeoutError) as err:
                 pending["error"] = getattr(err, "code", "failed")
                 return
             await self.store.async_read("ms_link", user_id, token["refresh_token"], msgraph.account_name(token))
@@ -391,7 +393,9 @@ class MsSync:
             _LOGGER.warning("Microsoft sign-in for a Do-able user needs renewing: %s", err)
             await self.store.async_read("ms_set_status", user_id, None, "sign_in_again")
             return {"status": "error", "error": "sign_in_again"}
-        except (GraphError, OSError, TimeoutError) as err:
+        except (GraphError, aiohttp.ClientError, OSError, TimeoutError) as err:
+            # aiohttp's ClientError covers a dropped connection or a cut-off answer, which are
+            # not OSErrors; uncaught, the round would end without saving its status.
             _LOGGER.warning("Microsoft To Do sync failed: %s", err)
             await self.store.async_read("ms_set_status", user_id, None, str(err)[:200])
             return {"status": "error", "error": str(err)[:200]}
@@ -843,13 +847,13 @@ class _ListContext:
         items = await self._checklist(r, remote_id)
         await self._steps(t, remote_id, items)
         if replace:
-            remote_id = await self.replace_remote(t, merged, r, remote_id)
+            remote_id = await self.replace_remote(t, merged, r, remote_id, keep_body="notes" not in to_remote)
         self.rnd.tasks.append(
             {"task_id": t["id"], "list_id": self.list_id, "remote_id": remote_id, "synced_rev": t["sync_rev"], "snapshot": merged}
         )
 
     async def replace_remote(
-        self, t: dict[str, Any], merged: dict[str, Any], r: dict[str, Any] | None, old_id: str
+        self, t: dict[str, Any], merged: dict[str, Any], r: dict[str, Any] | None, old_id: str, keep_body: bool = True
     ) -> str:
         """Put a new copy of a task in To Do in place of the old one; returns its id.
 
@@ -865,8 +869,10 @@ class _ListContext:
             body.pop("recurrence", None)
         if not merged["reminder"]:
             body.pop("isReminderOn", None)
-        if merged["notes"] is KEEP and old.get("body"):
-            body["body"] = old["body"]  # To Do's formatted notes, which Do-able can't read
+        if keep_body and old.get("body"):
+            # Notes not changed in Do-able: the copy keeps To Do's own body, formatted notes
+            # included (Do-able can't read those, so merged holds no value for them).
+            body["body"] = old["body"]
         if old.get("categories"):
             body["categories"] = old["categories"]
         want = merged["due"]

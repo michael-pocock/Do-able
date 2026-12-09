@@ -380,11 +380,20 @@ class SyncEngine(
     private fun parse(text: String): Map<String, JsonElement> =
         kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject
 
-    /** Sends queued changes in order until the outbox is empty. */
+    /**
+     * Sends queued changes in order until the outbox is empty.
+     *
+     * A batch Home Assistant could not take at all (Do-able reloading, a server error) stays
+     * queued and is sent again on the next connection, with the same client_id, so it is applied
+     * once. Only a batch the server calls malformed is dropped. When the server refuses a batch
+     * or single changes, this phone loads everything again afterwards, so it shows what the
+     * server kept instead of edits nobody else will ever see.
+     */
     private suspend fun flushOutbox() {
+        var resync = false
         while (true) {
             val all = dao.outbox()
-            if (all.isEmpty()) return
+            if (all.isEmpty()) break
             val batch = all.first().batchId?.let { id -> all.filter { it.batchId == id } }
                 ?: all.takeWhile { it.batchId == null }.take(MAX_BATCH).also {
                     dao.assignBatch(it.map { op -> op.seq }, UUID.randomUUID().toString())
@@ -404,23 +413,29 @@ class SyncEngine(
             val result = try {
                 socket.call("doable/mutate", mapOf("client_id" to JsonPrimitive(batchId), "ops" to ops)).jsonObject
             } catch (e: CommandException) {
-                // The server refused the whole batch (bad shape). Drop it rather than retry forever.
+                if (e.code != MALFORMED) throw e // try again later; the outbox keeps it
+                // The server can never take this batch. Drop it rather than retry forever.
                 Log.w(TAG, "Batch refused: ${e.message}")
                 dao.deleteOutbox(batch.map { it.seq })
+                resync = true
                 continue
             }
             db.withTransaction {
                 dao.deleteOutbox(batch.map { it.seq })
                 val results = result["results"]?.jsonArray ?: JsonArray(emptyList())
-                results.forEachIndexed { i, r -> handleResult(batch[i].entity, batch[i].entityId, r.jsonObject) }
+                results.forEachIndexed { i, r ->
+                    if (handleResult(batch[i].entity, batch[i].entityId, r.jsonObject)) resync = true
+                }
             }
         }
+        if (resync) bootstrap()
     }
 
-    private suspend fun handleResult(entity: String, id: String, r: JsonObject) {
+    /** Applies one op's result; true when the server refused the op. */
+    private suspend fun handleResult(entity: String, id: String, r: JsonObject): Boolean {
         when (r["status"]?.jsonPrimitive?.content) {
             "conflict" -> {
-                val current = r["current"] as? JsonObject ?: return
+                val current = r["current"] as? JsonObject ?: return false
                 when (entity) {
                     "task" -> {
                         val task = overlayTask(ServerRows.task(current))
@@ -436,12 +451,18 @@ class SyncEngine(
                     "list" -> dao.upsertLists(listOf(overlayList(ServerRows.list(current))))
                 }
             }
-            "error" -> Log.w(TAG, "Change to $entity $id refused: ${r["error"]}")
+            "error" -> {
+                Log.w(TAG, "Change to $entity $id refused: ${r["error"]}")
+                return true
+            }
         }
+        return false
     }
 
     companion object {
         private const val TAG = "DoableSync"
         private const val MAX_BATCH = 200
+        /** HA's error code for a command whose message does not fit its schema. */
+        private const val MALFORMED = "invalid_format"
     }
 }

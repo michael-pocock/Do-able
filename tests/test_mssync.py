@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import aiohttp
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -878,7 +879,7 @@ async def test_repeat_and_due_changes_replace_the_task_in_to_do(hass, graph):
     bin_r = graph.add_task(remote_inbox, "Bin day", dueDateTime={"dateTime": "2026-12-08T00:00:00", "timeZone": "Europe/Berlin"},
                            recurrence={"pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["tuesday"]},
                                        "range": {"type": "noEnd", "startDate": "2026-12-08"}},
-                           categories=["Home"])
+                           categories=["Home"], body={"content": "<p><b>Out by 7</b></p>", "contentType": "html"})
     graph.tasks[remote_inbox][bin_r]["checklistItems"].append({"id": "C900", "displayName": "Green bin", "isChecked": False})
     inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
     await link(hass, user)
@@ -895,6 +896,8 @@ async def test_repeat_and_due_changes_replace_the_task_in_to_do(hass, graph):
     assert copy["recurrence"]["pattern"]["type"] == "daily"
     assert copy["dueDateTime"]["dateTime"].startswith("2026-12-08")
     assert copy["categories"] == ["Home"]
+    # To Do's formatted notes, which Do-able can't read, are copied as they were.
+    assert copy["body"] == {"content": "<p><b>Out by 7</b></p>", "contentType": "html"}
     assert [i["displayName"] for i in copy["checklistItems"]] == ["Green bin"]
     local = await local_tasks(hass, user, inbox)
     assert list(local) == ["Bin day"] and local["Bin day"]["id"] == bin_day["id"]
@@ -1137,3 +1140,27 @@ async def test_pull_to_refresh_syncs_one_list(hass, graph, make_client):  # noqa
     await write(hass, user, op("create", "list", local, {"name": "Only here"}))
     await hass.data[DOMAIN].async_read("ms_set_choices", user, [("local", local, False)])
     assert await anna.ok("doable/ms/sync", list_id=local) == {"status": "not_synced"}
+
+
+async def test_dropped_connection_fails_the_round_cleanly(hass, graph, monkeypatch):
+    """aiohttp's own errors (not OSErrors) end the round with a status, never an exception."""
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    await link(hass, user)
+    await round_(hass, user)
+
+    async def get_all(url):
+        raise aiohttp.ServerDisconnectedError()
+
+    monkeypatch.setattr(graph, "get_all", get_all)
+    result = await hass.data[MS_SYNC].async_sync_user(user)
+    assert result["status"] == "error"
+    assert (await hass.data[DOMAIN].async_read("ms_account", user))["last_error"]
+
+
+def test_retry_after_header():
+    assert msgraph._retry_after("7") == 7
+    assert msgraph._retry_after(None) == 5
+    assert msgraph._retry_after("Wed, 21 Oct 2015 07:28:00 GMT") == 1  # in the past: the shortest wait
+    assert msgraph._retry_after("soon") == 5
+    assert msgraph._retry_after("600") == 60

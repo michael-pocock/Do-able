@@ -488,10 +488,36 @@ def test_repeat_rule_validated(db):
 
 def test_repeat_ended_rule(db):
     list_id = make_list(db)
-    task_id = make_task(db, list_id, due="2026-12-07", recurrence="FREQ=DAILY;COUNT=1")
+    task_id = make_task(db, list_id, due="2026-12-07", recurrence="FREQ=DAILY;UNTIL=20261207")
     res = run(db, ANNA, op("task", "update", task_id, {"completed_at": "2026-12-07T09:00:00+00:00"}))
     assert "next_task_id" not in res
     assert len(db.list_tasks(list_id)) == 1
+    task_id = make_task(db, list_id, due="2026-12-31", recurrence="FREQ=MONTHLY;UNTIL=20270115")
+    res = run(db, ANNA, op("task", "update", task_id, {"completed_at": "2026-12-31T09:00:00+00:00"}))
+    assert "next_task_id" not in res
+
+
+def test_repeat_count_refused(db):
+    """A count would never run out, since each next date comes from the last one alone."""
+    list_id = make_list(db)
+    res = run(
+        db, ANNA, op("task", "create", new_id(), {"list_id": list_id, "title": "x", "recurrence": "FREQ=DAILY;COUNT=3"})
+    )
+    assert res["error"] == "invalid_value"
+
+
+def test_monthly_repeat_keeps_short_months(db):
+    """31 Jan repeats on 28 Feb, not 31 Mar; yearly 29 Feb on 28 Feb."""
+    list_id = make_list(db)
+    for due, rule, want in (
+        ("2027-01-31", "FREQ=MONTHLY", "2027-02-28"),
+        ("2027-03-31", "FREQ=MONTHLY", "2027-04-30"),
+        ("2026-12-15", "FREQ=MONTHLY;INTERVAL=2", "2027-02-15"),
+        ("2028-02-29", "FREQ=YEARLY", "2029-02-28"),
+    ):
+        task_id = make_task(db, list_id, due=due, recurrence=rule)
+        res = run(db, ANNA, op("task", "update", task_id, {"completed_at": f"{due}T09:00:00+00:00"}))
+        assert db.get_task(res["next_task_id"])["due"] == want, (due, rule)
 
 
 # -- settings and housekeeping ----------------------------------------------
@@ -636,3 +662,15 @@ def test_a_failing_op_does_not_sink_the_batch(db, monkeypatch):
     ])
     assert [r["status"] for r in result["results"]] == ["error", "applied"]
     assert db.bootstrap(ANNA)["list_prefs"][0]["position"] == "c"
+
+
+def test_completion_news_only_for_tasks_that_were_open(db):
+    """Copies and history from To Do that arrive already done send no "completed" notification."""
+    list_id = make_list(db)
+    db.share(ANNA, list_id, [BEN])
+    db.activity = []
+    make_task(db, list_id, completed_at="2026-12-07T09:00:00+00:00")
+    assert db.activity == []
+    task_id = make_task(db, list_id)
+    run(db, ANNA, op("task", "update", task_id, {"completed_at": "2026-12-07T10:00:00+00:00"}))
+    assert [(a["kind"], a["recipients"]) for a in db.activity] == [("completed", [BEN])]

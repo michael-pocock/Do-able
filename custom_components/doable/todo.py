@@ -74,6 +74,8 @@ class DoableTodoList(TodoListEntity):
         self._attr_unique_id = f"{DOMAIN}_{row['id']}"
         self._attr_name = row["name"]
         self._attr_todo_items = []
+        self._tasks: dict[str, dict[str, Any]] = {}
+        self._shopping = False
 
     @callback
     def set_list_row(self, row: dict[str, Any]) -> None:
@@ -97,6 +99,7 @@ class DoableTodoList(TodoListEntity):
         tasks = await self._store.async_read("list_tasks", self.list_id)
         lst = await self._store.async_read("get_list", self.list_id)
         self._shopping = bool(lst and lst.get("kind") == "shopping")
+        self._tasks = {t["id"]: t for t in tasks}
         self._attr_todo_items = [
             TodoItem(
                 uid=t["id"],
@@ -110,11 +113,15 @@ class DoableTodoList(TodoListEntity):
         if self.hass is not None and self.entity_id:
             self.async_write_ha_state()
 
-    def _values(self, item: TodoItem) -> dict[str, Any]:
+    def _values(self, item: TodoItem, current: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The task fields for an item. current is the task an update changes."""
         values: dict[str, Any] = {}
-        if item.summary is not None:
+        shown = quantity.join(current["title"], current.get("quantity")) if current else None
+        if item.summary is not None and item.summary != shown:
+            # The item shows "Title (quantity)": read the quantity back out in shopping lists and
+            # for a task that has one. An unchanged summary leaves title and quantity alone.
             values["title"] = item.summary
-            if getattr(self, "_shopping", False):
+            if self._shopping or (current and current.get("quantity")):
                 values["title"], values["quantity"] = quantity.split(item.summary)
         if item.status is not None:
             values["completed_at"] = (
@@ -139,7 +146,7 @@ class DoableTodoList(TodoListEntity):
             raise HomeAssistantError(str(err)) from err
 
     async def async_update_todo_item(self, item: TodoItem) -> None:
-        values = self._values(item)
+        values = self._values(item, self._tasks.get(item.uid or ""))
         if item.status == TodoItemStatus.COMPLETED:
             current = next((i for i in self._attr_todo_items or [] if i.uid == item.uid), None)
             if current and current.status == TodoItemStatus.COMPLETED:

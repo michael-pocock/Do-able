@@ -183,7 +183,10 @@ async def ws_share(hass, connection, msg) -> None:
     """Set the members of a list (owner only)."""
     user_id = _user_id(connection)
     allowed = {u["id"] for u in await _people(hass)}
-    unknown = set(msg["user_ids"]) - allowed
+    # Someone already on the list stays allowed after their HA account is switched off, so the
+    # owner can still change the rest of the sharing (the app sends the whole member set).
+    current = {m["user_id"] for m in await _store(hass).async_read("members", [msg["list_id"]])}
+    unknown = set(msg["user_ids"]) - allowed - current
     if unknown:
         connection.send_error(msg["id"], "unknown_user", "Not a household member")
         return

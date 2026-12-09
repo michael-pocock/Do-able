@@ -2,13 +2,19 @@ package com.michaelp.doable.data
 
 import androidx.room.withTransaction
 import com.michaelp.doable.util.Positions
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.LocalDate
 import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -22,12 +28,22 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
 
     fun today(): String = LocalDate.now().toString()
 
+    /** Today's date, again just after each midnight, so My Day and the counts move on by themselves. */
+    fun todayFlow(): Flow<String> = flow {
+        while (true) {
+            emit(today())
+            val next = LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            delay((next - System.currentTimeMillis()).coerceAtLeast(0) + 1_000)
+        }
+    }.distinctUntilChanged()
+
     suspend fun userId(): String? = dao.meta(META_USER_ID)
 
     // -- reads used by screens ---------------------------------------------
 
     fun lists(): Flow<List<ListRow>> = dao.observeLists()
-    fun smartCounts(): Flow<SmartCounts> = dao.observeSmartCounts(today())
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun smartCounts(): Flow<SmartCounts> = todayFlow().flatMapLatest { dao.observeSmartCounts(it) }
 
     // -- lists ---------------------------------------------------------------
 

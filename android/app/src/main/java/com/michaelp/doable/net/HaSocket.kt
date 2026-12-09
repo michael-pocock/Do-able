@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -65,7 +65,7 @@ class HaSocket(
         _status.value = Status.Connecting
         socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), Listener(token))
         try {
-            withTimeout(20_000) { gate.await() }
+            awaitOrTimeout(gate, 20_000, "Home Assistant did not accept the connection in time")
         } catch (e: Exception) {
             close()
             throw e
@@ -86,7 +86,7 @@ class HaSocket(
         pending[id] = reply
         send(id, type, fields)
         return try {
-            withTimeout(30_000) { reply.await() }
+            awaitOrTimeout(reply, 30_000, "No answer from Home Assistant to $type")
         } finally {
             pending.remove(id)
         }
@@ -101,7 +101,7 @@ class HaSocket(
         pending[id] = reply
         send(id, type, fields)
         val result = try {
-            withTimeout(30_000) { reply.await() }
+            awaitOrTimeout(reply, 30_000, "No answer from Home Assistant to $type")
         } catch (e: Exception) {
             subscriptions.remove(id)
             throw e
@@ -109,6 +109,19 @@ class HaSocket(
             pending.remove(id)
         }
         return result to channel.receiveAsFlow()
+    }
+
+    /**
+     * Waits for [deferred], or throws an IOException after [millis]. Not withTimeout: its
+     * TimeoutCancellationException is a CancellationException, which callers rethrow as if
+     * their own coroutine had been cancelled, so one slow answer would end live sync for good.
+     */
+    private suspend fun <T> awaitOrTimeout(deferred: CompletableDeferred<T>, millis: Long, message: String): T {
+        var done = false
+        val value = withTimeoutOrNull(millis) { deferred.await().also { done = true } }
+        if (!done) throw IOException(message)
+        @Suppress("UNCHECKED_CAST")
+        return value as T
     }
 
     private fun send(id: Int, type: String, fields: Map<String, JsonElement>) {

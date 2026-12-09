@@ -123,7 +123,8 @@ fun TaskListScreen(
 ) {
     val repo = app.container.repo
     val dao = repo.dao
-    val today = remember { repo.today() }
+    // Moves on at midnight, so My Day empties and Planned regroups while the screen is open.
+    val today by remember { repo.todayFlow() }.collectAsState(initial = repo.today())
     var query by rememberSaveable { mutableStateOf("") }
 
     val list by remember(listId) { listId?.let(dao::observeList) ?: flowOf(null) }.collectAsState(initial = null)
@@ -135,7 +136,7 @@ fun TaskListScreen(
     val usersJson by remember { dao.observeMeta(Repository.META_USERS) }.collectAsState(initial = null)
     val peopleNames = remember(usersJson) { Person.parse(usersJson).associate { it.id to it.name } }
 
-    val tasksFlow: Flow<List<TaskRow>> = remember(kind, listId, query, myId) {
+    val tasksFlow: Flow<List<TaskRow>> = remember(kind, listId, query, myId, today) {
         when (kind) {
             ListKind.MY_DAY -> dao.observeMyDay(today)
             ListKind.ASSIGNED -> myId?.let { dao.observeAssigned(it, today) } ?: flowOf(emptyList())
