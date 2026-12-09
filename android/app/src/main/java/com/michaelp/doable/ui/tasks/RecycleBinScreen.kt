@@ -23,25 +23,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.michaelp.doable.DoableApp
-import com.michaelp.doable.data.Repository
 import com.michaelp.doable.sync.DeletedTask
-import com.michaelp.doable.sync.Person
 import com.michaelp.doable.ui.theme.DoableColors
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -51,26 +46,11 @@ import java.time.format.FormatStyle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecycleBinScreen(app: DoableApp, listId: String, back: () -> Unit) {
-    val repo = app.container.repo
-    val sync = app.container.sync
+    val vm = viewModel { RecycleBinViewModel(app, listId) }
+    val state by vm.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var tasks by remember { mutableStateOf<List<DeletedTask>?>(null) }
-    var people by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var me by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var listName by remember { mutableStateOf("") }
-
-    LaunchedEffect(listId) {
-        withContext(Dispatchers.IO) {
-            listName = repo.dao.list(listId)?.name ?: ""
-            me = repo.dao.meta(Repository.META_USER_ID)
-            people = Person.parse(repo.dao.meta(Repository.META_USERS)).associate { it.id to it.name }
-            runCatching { sync.deletedTasks(listId) }
-                .onSuccess { tasks = it; error = null }
-                .onFailure { error = "Connect to Home Assistant to see deleted tasks." }
-        }
-    }
+    val listName = state.listName
 
     Scaffold(
         topBar = {
@@ -82,9 +62,10 @@ fun RecycleBinScreen(app: DoableApp, listId: String, back: () -> Unit) {
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            val list = tasks
+            val list = state.tasks
+            val error = state.error
             when {
-                error != null -> Text(error!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(20.dp))
+                error != null -> Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(20.dp))
                 list == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                 list.isEmpty() -> Text("Nothing deleted in this list.", color = DoableColors.Muted, modifier = Modifier.padding(20.dp))
                 else -> LazyColumn(Modifier.fillMaxSize()) {
@@ -100,13 +81,12 @@ fun RecycleBinScreen(app: DoableApp, listId: String, back: () -> Unit) {
                                     overflow = TextOverflow.Ellipsis,
                                     textDecoration = if (d.task.done) TextDecoration.LineThrough else null,
                                 )
-                                binDetail(d, people, me)?.let {
+                                binDetail(d, state.people, state.me)?.let {
                                     Text(it, style = MaterialTheme.typography.bodySmall, color = DoableColors.Muted)
                                 }
                             }
                             TextButton(onClick = {
-                                tasks = list - d
-                                app.launchIo { repo.restoreFromBin(d.task) }
+                                vm.restore(d)
                                 scope.launch { snackbar.showSnackbar("“${d.task.title}” is back in the list.") }
                             }) { Text("Restore") }
                         }
