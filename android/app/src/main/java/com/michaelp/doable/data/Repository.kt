@@ -47,22 +47,22 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
 
     // -- lists ---------------------------------------------------------------
 
-    suspend fun createList(name: String, icon: String? = null, color: String? = null, kind: String = "tasks"): String {
+    suspend fun createList(name: String, icon: String? = null, color: String? = null, kind: String = ListKinds.TASKS): String {
         val id = UUID.randomUUID().toString()
         val me = userId() ?: ""
         db.withTransaction {
             dao.upsertLists(listOf(ListEntity(id = id, name = name, icon = icon, color = color, ownerId = me, createdAt = now(), kind = kind)))
-            dao.upsertMembers(listOf(MemberEntity(listId = id, userId = me, role = "owner")))
+            dao.upsertMembers(listOf(MemberEntity(listId = id, userId = me, role = Roles.OWNER)))
             val position = Positions.after(topLevelLast())
             dao.upsertListPrefs(listOf(ListPrefEntity(listId = id, position = position)))
             val values = buildMap {
                 put("name", str(name))
                 if (icon != null) put("icon", str(icon))
                 if (color != null) put("color", str(color))
-                if (kind != "tasks") put("kind", str(kind))
+                if (kind != ListKinds.TASKS) put("kind", str(kind))
             }
-            queue("list", "create", id, values)
-            queue("list_pref", "create", id, mapOf("position" to str(position)))
+            queue(SyncEntity.LIST, SyncOp.CREATE, id, values)
+            queue(SyncEntity.LIST_PREF, SyncOp.CREATE, id, mapOf("position" to str(position)))
         }
         return id
     }
@@ -82,7 +82,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
             if ("color" in values) put("color", current.color?.let(::str) ?: JsonNull)
         }
         dao.upsertLists(listOf(current.copy(name = name, icon = icon, color = color)))
-        queue("list", "update", id, values, base)
+        queue(SyncEntity.LIST, SyncOp.UPDATE, id, values, base)
     }
 
     /** Makes a list a task list or a shopping list. Nothing is lost: the other type's fields are only hidden. */
@@ -90,7 +90,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         val current = dao.list(id) ?: return@withTransaction
         if (current.kind == kind || current.inboxOf != null) return@withTransaction
         dao.upsertLists(listOf(current.copy(kind = kind)))
-        queue("list", "update", id, mapOf("kind" to str(kind)), mapOf("kind" to str(current.kind)))
+        queue(SyncEntity.LIST, SyncOp.UPDATE, id, mapOf("kind" to str(kind)), mapOf("kind" to str(current.kind)))
     }
 
     /** Switches the list setting that keeps only the latest completed item of each name. */
@@ -98,7 +98,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         val current = dao.list(id) ?: return@withTransaction
         if (current.dedupDone == on) return@withTransaction
         dao.upsertLists(listOf(current.copy(dedupDone = on)))
-        queue("list", "update", id, mapOf("dedup_done" to JsonPrimitive(on)), mapOf("dedup_done" to JsonPrimitive(current.dedupDone)))
+        queue(SyncEntity.LIST, SyncOp.UPDATE, id, mapOf("dedup_done" to JsonPrimitive(on)), mapOf("dedup_done" to JsonPrimitive(current.dedupDone)))
     }
 
     /** Items bought before in my shopping lists, for quick typing: the latest quantity of each name. */
@@ -125,7 +125,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         val current = dao.listPref(listId) ?: ListPrefEntity(listId = listId)
         if (current.sort == sort && !current.deleted) return@withTransaction
         dao.upsertListPrefs(listOf(current.copy(sort = sort, deleted = false)))
-        queue("list_pref", "update", listId, mapOf("sort" to (sort?.let(::str) ?: JsonNull)))
+        queue(SyncEntity.LIST_PREF, SyncOp.UPDATE, listId, mapOf("sort" to (sort?.let(::str) ?: JsonNull)))
     }
 
     /** Saves Home after a drag: moves between groups first, then the order of each container. */
@@ -134,7 +134,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
             for ((listId, groupId) in moves) {
                 val current = dao.listPref(listId) ?: ListPrefEntity(listId = listId)
                 dao.upsertListPrefs(listOf(current.copy(groupId = groupId, deleted = false)))
-                queue("list_pref", "update", listId, mapOf("group_id" to (groupId?.let(::str) ?: JsonNull)))
+                queue(SyncEntity.LIST_PREF, SyncOp.UPDATE, listId, mapOf("group_id" to (groupId?.let(::str) ?: JsonNull)))
             }
             reorder(top)
             groups.values.forEach { reorder(it) }
@@ -168,13 +168,13 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         val current = dao.list(id) ?: return@withTransaction
         if (current.name == name) return@withTransaction
         dao.upsertLists(listOf(current.copy(name = name)))
-        queue("list", "update", id, mapOf("name" to str(name)), mapOf("name" to str(current.name)))
+        queue(SyncEntity.LIST, SyncOp.UPDATE, id, mapOf("name" to str(name)), mapOf("name" to str(current.name)))
     }
 
     suspend fun deleteList(id: String) = db.withTransaction {
         val current = dao.list(id) ?: return@withTransaction
         dao.upsertLists(listOf(current.copy(deleted = true)))
-        queue("list", "delete", id, emptyMap())
+        queue(SyncEntity.LIST, SyncOp.DELETE, id, emptyMap())
     }
 
     /** Puts a list into a group (or back to the top level with null), at the end. */
@@ -183,7 +183,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         if (current.groupId == groupId && !current.deleted) return@withTransaction
         val position = Positions.after(if (groupId != null) dao.lastPositionInGroup(groupId) else topLevelLast())
         dao.upsertListPrefs(listOf(current.copy(groupId = groupId, position = position, deleted = false)))
-        queue("list_pref", "update", listId, mapOf("group_id" to (groupId?.let(::str) ?: JsonNull), "position" to str(position)))
+        queue(SyncEntity.LIST_PREF, SyncOp.UPDATE, listId, mapOf("group_id" to (groupId?.let(::str) ?: JsonNull), "position" to str(position)))
     }
 
     // -- groups (personal folders of lists) ------------------------------------
@@ -195,7 +195,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         db.withTransaction {
             val position = Positions.after(topLevelLast())
             dao.upsertGroups(listOf(GroupEntity(id = id, name = name, position = position)))
-            queue("group", "create", id, mapOf("name" to str(name), "position" to str(position)))
+            queue(SyncEntity.GROUP, SyncOp.CREATE, id, mapOf("name" to str(name), "position" to str(position)))
         }
         return id
     }
@@ -203,7 +203,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
     suspend fun renameGroup(id: String, name: String) = db.withTransaction {
         val current = dao.group(id) ?: return@withTransaction
         dao.upsertGroups(listOf(current.copy(name = name)))
-        queue("group", "update", id, mapOf("name" to str(name)))
+        queue(SyncEntity.GROUP, SyncOp.UPDATE, id, mapOf("name" to str(name)))
     }
 
     /** Deletes a group; its lists move back to the top level (the server does the same). */
@@ -211,7 +211,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         val current = dao.group(id) ?: return@withTransaction
         dao.upsertGroups(listOf(current.copy(deleted = true)))
         dao.upsertListPrefs(dao.prefsInGroup(id).map { it.copy(groupId = null) })
-        queue("group", "delete", id, emptyMap())
+        queue(SyncEntity.GROUP, SyncOp.DELETE, id, emptyMap())
     }
 
     /** One entry in a reorderable container: a list or a group. */
@@ -231,12 +231,12 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
             if (item.isGroup) {
                 val g = dao.group(item.id) ?: continue
                 dao.upsertGroups(listOf(g.copy(position = position)))
-                queue("group", "update", item.id, mapOf("position" to str(position)))
+                queue(SyncEntity.GROUP, SyncOp.UPDATE, item.id, mapOf("position" to str(position)))
             } else {
                 val p = dao.listPref(item.id) ?: ListPrefEntity(listId = item.id)
                 dao.upsertListPrefs(listOf(p.copy(position = position, deleted = false)))
                 // The group goes along, so the server can never keep an older one for this list.
-                queue("list_pref", "update", item.id, mapOf("group_id" to (p.groupId?.let(::str) ?: JsonNull), "position" to str(position)))
+                queue(SyncEntity.LIST_PREF, SyncOp.UPDATE, item.id, mapOf("group_id" to (p.groupId?.let(::str) ?: JsonNull), "position" to str(position)))
             }
         }
     }
@@ -255,14 +255,14 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
                 put("name", str(g.name))
                 g.position?.let { put("position", str(it)) }
             }
-            queue("group", "create", g.id, values)
+            queue(SyncEntity.GROUP, SyncOp.CREATE, g.id, values)
         }
         for (p in dao.livePrefs()) {
             val values = buildMap {
                 put("group_id", p.groupId?.let(::str) ?: JsonNull)
                 p.position?.let { put("position", str(it)) }
             }
-            queue("list_pref", "update", p.listId, values)
+            queue(SyncEntity.LIST_PREF, SyncOp.UPDATE, p.listId, values)
         }
         dao.setMeta(MetaEntity(META_LAYOUT_RESENT, "1"))
     }
@@ -273,7 +273,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
     suspend fun setShowCompleted(listId: String, show: Boolean) = db.withTransaction {
         val current = dao.listPref(listId) ?: ListPrefEntity(listId = listId)
         dao.upsertListPrefs(listOf(current.copy(showCompleted = show, deleted = false)))
-        queue("list_pref", "update", listId, mapOf("show_completed" to JsonPrimitive(show)))
+        queue(SyncEntity.LIST_PREF, SyncOp.UPDATE, listId, mapOf("show_completed" to JsonPrimitive(show)))
     }
 
     // -- tasks ---------------------------------------------------------------
@@ -302,10 +302,10 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
                 if (due != null) put("due", str(due))
                 if (quantity != null) put("quantity", str(quantity))
             }
-            queue("task", "create", id, values)
+            queue(SyncEntity.TASK, SyncOp.CREATE, id, values)
             if (myDay) {
                 dao.upsertMyDay(listOf(MyDayEntity(taskId = id, date = today())))
-                queue("my_day", "create", id, mapOf("date" to str(today())))
+                queue(SyncEntity.MY_DAY, SyncOp.CREATE, id, mapOf("date" to str(today())))
             }
         }
         return id
@@ -318,7 +318,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         val changed = values.filter { (k, v) -> base[k] != v }
         if (changed.isEmpty()) return@withTransaction
         dao.upsertTasks(listOf(ServerRows.applyToTask(current, changed)))
-        queue("task", "update", id, changed, base.filterKeys { it in changed })
+        queue(SyncEntity.TASK, SyncOp.UPDATE, id, changed, base.filterKeys { it in changed })
     }
 
     suspend fun setCompleted(id: String, done: Boolean) =
@@ -382,12 +382,12 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
             t.recurrence?.let { put("recurrence", str(it)) }
             t.completedAt?.let { put("completed_at", str(it)) }
         }
-        queue("task", "create", taskId, values)
+        queue(SyncEntity.TASK, SyncOp.CREATE, taskId, values)
         for (st in dao.stepsOfTask(t.id)) {
             val stepId = UUID.randomUUID().toString()
             dao.upsertSteps(listOf(st.copy(id = stepId, taskId = taskId, rev = 0)))
             queue(
-                "step", "create", stepId,
+                SyncEntity.STEP, SyncOp.CREATE, stepId,
                 mapOf("task_id" to str(taskId), "title" to str(st.title), "position" to str(st.position), "done" to JsonPrimitive(st.done)),
             )
         }
@@ -406,19 +406,19 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
     suspend fun deleteTask(id: String) = db.withTransaction {
         val current = dao.task(id) ?: return@withTransaction
         dao.upsertTasks(listOf(current.copy(deleted = true)))
-        queue("task", "delete", id, emptyMap())
+        queue(SyncEntity.TASK, SyncOp.DELETE, id, emptyMap())
     }
 
     suspend fun restoreTask(id: String) = db.withTransaction {
         val current = dao.task(id) ?: return@withTransaction
         dao.upsertTasks(listOf(current.copy(deleted = false)))
-        queue("task", "restore", id, emptyMap())
+        queue(SyncEntity.TASK, SyncOp.RESTORE, id, emptyMap())
     }
 
     /** Brings a task back from the recycle bin, also when this phone never had it; its steps follow from the server. */
     suspend fun restoreFromBin(task: TaskEntity) = db.withTransaction {
         dao.upsertTasks(listOf((dao.task(task.id) ?: task).copy(deleted = false)))
-        queue("task", "restore", task.id, emptyMap())
+        queue(SyncEntity.TASK, SyncOp.RESTORE, task.id, emptyMap())
     }
 
     // -- steps ---------------------------------------------------------------
@@ -427,7 +427,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         val id = UUID.randomUUID().toString()
         val position = Positions.after(dao.lastStepPosition(taskId))
         dao.upsertSteps(listOf(StepEntity(id = id, taskId = taskId, title = title, position = position)))
-        queue("step", "create", id, mapOf("task_id" to str(taskId), "title" to str(title), "position" to str(position)))
+        queue(SyncEntity.STEP, SyncOp.CREATE, id, mapOf("task_id" to str(taskId), "title" to str(title), "position" to str(position)))
     }
 
     suspend fun setStepDone(id: String, done: Boolean) = updateStep(id, mapOf("done" to JsonPrimitive(done)))
@@ -437,13 +437,13 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         val current = dao.step(id) ?: return@withTransaction
         val base = mapOf("title" to str(current.title), "done" to JsonPrimitive(current.done)).filterKeys { it in values }
         dao.upsertSteps(listOf(ServerRows.applyToStep(current, values)))
-        queue("step", "update", id, values, base)
+        queue(SyncEntity.STEP, SyncOp.UPDATE, id, values, base)
     }
 
     suspend fun deleteStep(id: String) = db.withTransaction {
         val current = dao.step(id) ?: return@withTransaction
         dao.upsertSteps(listOf(current.copy(deleted = true)))
-        queue("step", "delete", id, emptyMap())
+        queue(SyncEntity.STEP, SyncOp.DELETE, id, emptyMap())
     }
 
     // -- per-person rows -----------------------------------------------------
@@ -451,10 +451,10 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
     suspend fun setInMyDay(taskId: String, inMyDay: Boolean) = db.withTransaction {
         if (inMyDay) {
             dao.upsertMyDay(listOf(MyDayEntity(taskId = taskId, date = today())))
-            queue("my_day", "create", taskId, mapOf("date" to str(today())))
+            queue(SyncEntity.MY_DAY, SyncOp.CREATE, taskId, mapOf("date" to str(today())))
         } else {
             dao.upsertMyDay(listOf(MyDayEntity(taskId = taskId, date = today(), deleted = true)))
-            queue("my_day", "delete", taskId, emptyMap())
+            queue(SyncEntity.MY_DAY, SyncOp.DELETE, taskId, emptyMap())
         }
     }
 
@@ -462,24 +462,24 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         if (at != null) {
             val text = at.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
             dao.upsertReminders(listOf(ReminderEntity(taskId = taskId, remindAt = text)))
-            queue("reminder", "create", taskId, mapOf("remind_at" to str(text)))
+            queue(SyncEntity.REMINDER, SyncOp.CREATE, taskId, mapOf("remind_at" to str(text)))
         } else {
             val current = dao.reminder(taskId) ?: return@withTransaction
             dao.upsertReminders(listOf(current.copy(deleted = true)))
-            queue("reminder", "delete", taskId, emptyMap())
+            queue(SyncEntity.REMINDER, SyncOp.DELETE, taskId, emptyMap())
         }
     }
 
     // -- helpers -------------------------------------------------------------
 
     private suspend fun queue(
-        entity: String,
-        op: String,
+        entity: SyncEntity,
+        op: SyncOp,
         id: String,
         values: Map<String, JsonElement>,
         base: Map<String, JsonElement> = emptyMap(),
     ) {
-        dao.enqueue(entity, op, id, JsonObject(values).toString(), JsonObject(base).toString())
+        dao.enqueue(entity.wire, op.wire, id, JsonObject(values).toString(), JsonObject(base).toString())
         onQueued()
     }
 

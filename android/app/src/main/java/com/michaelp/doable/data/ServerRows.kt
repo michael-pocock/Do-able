@@ -1,63 +1,33 @@
 package com.michaelp.doable.data
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.longOrNull
 
-/** Turns rows from doable/bootstrap and doable/changes into Room entities. */
+/**
+ * How the server's JSON is read: unknown keys are ignored, a null where the app has a default
+ * takes the default, and a missing required field (id, name, ...) throws.
+ */
+val ServerJson = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+    isLenient = true
+}
+
+/** Turns rows from doable/bootstrap and doable/changes into Room entities (Entities.kt holds the field names). */
 object ServerRows {
-    private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
-    private fun JsonObject.req(key: String): String = str(key) ?: error("missing $key")
-    private fun JsonObject.bool(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull ?: false
-    private fun JsonObject.long(key: String): Long = (this[key] as? JsonPrimitive)?.longOrNull ?: 0
-
-    fun list(o: JsonObject) = ListEntity(
-        id = o.req("id"), name = o.req("name"), icon = o.str("icon"), color = o.str("color"),
-        ownerId = o.req("owner_id"), inboxOf = o.str("inbox_of"), exposeEntity = o.bool("expose_entity"),
-        createdAt = o.req("created_at"), rev = o.long("rev"), deleted = o.bool("deleted"),
-        kind = o.str("kind") ?: "tasks", dedupDone = o.bool("dedup_done"),
-    )
-
-    fun member(o: JsonObject) = MemberEntity(
-        listId = o.req("list_id"), userId = o.req("user_id"), role = o.req("role"),
-        rev = o.long("rev"), removed = o.bool("removed"),
-    )
-
-    fun task(o: JsonObject) = TaskEntity(
-        id = o.req("id"), listId = o.req("list_id"), title = o.req("title"), notes = o.str("notes") ?: "",
-        important = o.bool("important"), due = o.str("due"), recurrence = o.str("recurrence"),
-        assignee = o.str("assignee"), position = o.str("position") ?: "", createdAt = o.req("created_at"),
-        createdBy = o.str("created_by"), completedAt = o.str("completed_at"), completedBy = o.str("completed_by"),
-        rev = o.long("rev"), deleted = o.bool("deleted"), quantity = o.str("quantity"),
-    )
-
-    fun step(o: JsonObject) = StepEntity(
-        id = o.req("id"), taskId = o.req("task_id"), title = o.req("title"), done = o.bool("done"),
-        position = o.str("position") ?: "", rev = o.long("rev"), deleted = o.bool("deleted"),
-    )
-
-    fun reminder(o: JsonObject) = ReminderEntity(
-        taskId = o.req("task_id"), remindAt = o.req("remind_at"), rev = o.long("rev"), deleted = o.bool("deleted"),
-    )
-
-    fun myDay(o: JsonObject) = MyDayEntity(
-        taskId = o.req("task_id"), date = o.req("date"), rev = o.long("rev"), deleted = o.bool("deleted"),
-    )
-
-    fun listPref(o: JsonObject) = ListPrefEntity(
-        listId = o.req("list_id"), groupId = o.str("group_id"), position = o.str("position"), sort = o.str("sort"),
-        showCompleted = (o["show_completed"] as? JsonPrimitive)?.booleanOrNull ?: true,
-        rev = o.long("rev"), deleted = o.bool("deleted"),
-    )
-
-    fun group(o: JsonObject) = GroupEntity(
-        id = o.req("id"), name = o.req("name"), position = o.str("position"),
-        rev = o.long("rev"), deleted = o.bool("deleted"),
-    )
+    fun list(o: JsonObject): ListEntity = ServerJson.decodeFromJsonElement(o)
+    fun member(o: JsonObject): MemberEntity = ServerJson.decodeFromJsonElement(o)
+    fun task(o: JsonObject): TaskEntity = ServerJson.decodeFromJsonElement(o)
+    fun step(o: JsonObject): StepEntity = ServerJson.decodeFromJsonElement(o)
+    fun reminder(o: JsonObject): ReminderEntity = ServerJson.decodeFromJsonElement(o)
+    fun myDay(o: JsonObject): MyDayEntity = ServerJson.decodeFromJsonElement(o)
+    fun listPref(o: JsonObject): ListPrefEntity = ServerJson.decodeFromJsonElement(o)
+    fun group(o: JsonObject): GroupEntity = ServerJson.decodeFromJsonElement(o)
 
     /** Applies a set of field values (as sent to the server) to a task. */
     fun applyToTask(t: TaskEntity, v: Map<String, JsonElement>): TaskEntity {
@@ -131,7 +101,7 @@ object ServerRows {
                 "name" -> r.copy(name = s?.content ?: r.name)
                 "icon" -> r.copy(icon = s?.content)
                 "color" -> r.copy(color = s?.content)
-                "kind" -> r.copy(kind = s?.content ?: "tasks")
+                "kind" -> r.copy(kind = s?.content ?: ListKinds.TASKS)
                 "dedup_done" -> r.copy(dedupDone = s?.booleanOrNull ?: false)
                 else -> r
             }

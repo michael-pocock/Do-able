@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.michaelp.doable.DoableApp
+import com.michaelp.doable.data.Roles
 import com.michaelp.doable.ui.theme.DoableColors
 
 /** Who has a list (docs/designs/Share.dc.html). Owners can add and remove people. */
@@ -61,7 +62,7 @@ fun ShareScreen(app: DoableApp, listId: String, back: () -> Unit) {
 
     val isOwner = list?.ownerId != null && list?.ownerId == myId
     val memberIds = members.map { it.userId }.toSet()
-    val others = members.filter { it.role != "owner" }.map { it.userId }
+    val others = members.filter { it.role != Roles.OWNER }.map { it.userId }
     val candidates = people.filter { it.id !in memberIds }
 
     fun change(newMembers: List<String>, expose: Boolean? = null) = vm.change(newMembers, expose)
@@ -94,12 +95,12 @@ fun ShareScreen(app: DoableApp, listId: String, back: () -> Unit) {
                 members.forEachIndexed { i, m ->
                     if (i > 0) HorizontalDivider()
                     val name = if (m.userId == myId) "You" else names[m.userId] ?: "Someone"
-                    val detail = if (m.role == "owner") "Owner" else "Member · can add, edit and complete"
+                    val detail = if (m.role == Roles.OWNER) "Owner" else "Member · can add, edit and complete"
                     PersonRow(
                         initial = names[m.userId]?.take(1)?.uppercase() ?: "?",
                         name = name,
                         detail = detail,
-                        action = if (isOwner && m.role != "owner") "Remove" else null,
+                        action = if (isOwner && m.role != Roles.OWNER) "Remove" else null,
                         enabled = online && !busy,
                     ) { change(others - m.userId) }
                 }

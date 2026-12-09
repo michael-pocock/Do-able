@@ -4,43 +4,48 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 /*
  * A mirror of what the server sends (see the integration's db.py), plus the outbox.
  * Rows with deleted = true are tombstones and are hidden from every screen.
  */
 
+@Serializable
 @Entity(tableName = "lists")
 data class ListEntity(
     @PrimaryKey val id: String,
     val name: String,
     val icon: String? = null,
     val color: String? = null,
-    @ColumnInfo(name = "owner_id") val ownerId: String,
-    @ColumnInfo(name = "inbox_of") val inboxOf: String? = null,
-    @ColumnInfo(name = "expose_entity") val exposeEntity: Boolean = false,
-    @ColumnInfo(name = "created_at") val createdAt: String,
+    @SerialName("owner_id") @ColumnInfo(name = "owner_id") val ownerId: String,
+    @SerialName("inbox_of") @ColumnInfo(name = "inbox_of") val inboxOf: String? = null,
+    @SerialName("expose_entity") @ColumnInfo(name = "expose_entity") val exposeEntity: Boolean = false,
+    @SerialName("created_at") @ColumnInfo(name = "created_at") val createdAt: String,
     val rev: Long = 0,
     val deleted: Boolean = false,
     /** "tasks" or "shopping". */
-    @ColumnInfo(defaultValue = "tasks") val kind: String = "tasks",
+    @ColumnInfo(defaultValue = ListKinds.TASKS) val kind: String = ListKinds.TASKS,
     /** Keep only the latest completed item of each name (the server removes the rest). */
-    @ColumnInfo(name = "dedup_done", defaultValue = "0") val dedupDone: Boolean = false,
+    @SerialName("dedup_done") @ColumnInfo(name = "dedup_done", defaultValue = "0") val dedupDone: Boolean = false,
 )
 
+@Serializable
 @Entity(tableName = "members", primaryKeys = ["list_id", "user_id"])
 data class MemberEntity(
-    @ColumnInfo(name = "list_id") val listId: String,
-    @ColumnInfo(name = "user_id") val userId: String,
+    @SerialName("list_id") @ColumnInfo(name = "list_id") val listId: String,
+    @SerialName("user_id") @ColumnInfo(name = "user_id") val userId: String,
     val role: String,
     val rev: Long = 0,
     val removed: Boolean = false,
 )
 
+@Serializable
 @Entity(tableName = "tasks", indices = [Index("list_id")])
 data class TaskEntity(
     @PrimaryKey val id: String,
-    @ColumnInfo(name = "list_id") val listId: String,
+    @SerialName("list_id") @ColumnInfo(name = "list_id") val listId: String,
     val title: String,
     val notes: String = "",
     val important: Boolean = false,
@@ -48,10 +53,10 @@ data class TaskEntity(
     val recurrence: String? = null,
     val assignee: String? = null,
     val position: String = "",
-    @ColumnInfo(name = "created_at") val createdAt: String,
-    @ColumnInfo(name = "created_by") val createdBy: String? = null,
-    @ColumnInfo(name = "completed_at") val completedAt: String? = null,
-    @ColumnInfo(name = "completed_by") val completedBy: String? = null,
+    @SerialName("created_at") @ColumnInfo(name = "created_at") val createdAt: String,
+    @SerialName("created_by") @ColumnInfo(name = "created_by") val createdBy: String? = null,
+    @SerialName("completed_at") @ColumnInfo(name = "completed_at") val completedAt: String? = null,
+    @SerialName("completed_by") @ColumnInfo(name = "completed_by") val completedBy: String? = null,
     val rev: Long = 0,
     val deleted: Boolean = false,
     /** A shopping item's amount, free text such as "16 oz" or "2". */
@@ -60,10 +65,11 @@ data class TaskEntity(
     val done: Boolean get() = completedAt != null
 }
 
+@Serializable
 @Entity(tableName = "steps", indices = [Index("task_id")])
 data class StepEntity(
     @PrimaryKey val id: String,
-    @ColumnInfo(name = "task_id") val taskId: String,
+    @SerialName("task_id") @ColumnInfo(name = "task_id") val taskId: String,
     val title: String,
     val done: Boolean = false,
     val position: String = "",
@@ -72,36 +78,40 @@ data class StepEntity(
 )
 
 /** The signed-in user's own reminder for a task. */
+@Serializable
 @Entity(tableName = "reminders")
 data class ReminderEntity(
-    @PrimaryKey @ColumnInfo(name = "task_id") val taskId: String,
-    @ColumnInfo(name = "remind_at") val remindAt: String,
+    @PrimaryKey @SerialName("task_id") @ColumnInfo(name = "task_id") val taskId: String,
+    @SerialName("remind_at") @ColumnInfo(name = "remind_at") val remindAt: String,
     val rev: Long = 0,
     val deleted: Boolean = false,
 )
 
 /** The signed-in user's My Day. */
+@Serializable
 @Entity(tableName = "my_day")
 data class MyDayEntity(
-    @PrimaryKey @ColumnInfo(name = "task_id") val taskId: String,
+    @PrimaryKey @SerialName("task_id") @ColumnInfo(name = "task_id") val taskId: String,
     val date: String,
     val rev: Long = 0,
     val deleted: Boolean = false,
 )
 
 /** The signed-in user's view settings for a list. */
+@Serializable
 @Entity(tableName = "list_prefs")
 data class ListPrefEntity(
-    @PrimaryKey @ColumnInfo(name = "list_id") val listId: String,
-    @ColumnInfo(name = "group_id") val groupId: String? = null,
+    @PrimaryKey @SerialName("list_id") @ColumnInfo(name = "list_id") val listId: String,
+    @SerialName("group_id") @ColumnInfo(name = "group_id") val groupId: String? = null,
     val position: String? = null,
     val sort: String? = null,
-    @ColumnInfo(name = "show_completed") val showCompleted: Boolean = true,
+    @SerialName("show_completed") @ColumnInfo(name = "show_completed") val showCompleted: Boolean = true,
     val rev: Long = 0,
     val deleted: Boolean = false,
 )
 
 /** A personal folder of lists. */
+@Serializable
 @Entity(tableName = "groups")
 data class GroupEntity(
     @PrimaryKey val id: String,

@@ -60,6 +60,11 @@ android {
         unitTests.isIncludeAndroidResources = true
     }
 
+    // The exported Room schemas, for the migration test.
+    sourceSets {
+        getByName("test").assets.srcDir("$projectDir/schemas")
+    }
+
     lint {
         warningsAsErrors = false
         abortOnError = true

@@ -87,6 +87,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.michaelp.doable.DoableApp
+import com.michaelp.doable.data.ListKinds
 import com.michaelp.doable.data.TaskRow
 import com.michaelp.doable.ui.Format
 import com.michaelp.doable.ui.dragToReorder
@@ -158,7 +159,7 @@ fun TaskListScreen(
     var confirmLeave by remember { mutableStateOf(false) }
     var pickSort by remember { mutableStateOf(false) }
     val isInbox = list?.inboxOf != null
-    val shopping = kind == ListKind.LIST && list?.kind == "shopping"
+    val shopping = kind == ListKind.LIST && list?.kind == ListKinds.SHOPPING
     val isOwner = list?.ownerId == myId
     val snackbar = remember { SnackbarHostState() }
     // Pull down from the top: catch up now, and sync this list with To Do if it is synced there.
@@ -506,7 +507,7 @@ fun TaskListScreen(
                     if (l.inboxOf == null) {
                         Text("Type", fontWeight = FontWeight.SemiBold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            listOf("tasks" to "Tasks", "shopping" to "Shopping").forEach { (key, label) ->
+                            listOf(ListKinds.TASKS to "Tasks", ListKinds.SHOPPING to "Shopping").forEach { (key, label) ->
                                 Row(
                                     Modifier.clickable { vm.setListKind(l.id, key) }.padding(end = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,

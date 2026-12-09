@@ -1,13 +1,14 @@
 package com.michaelp.doable.sync
 
+import com.michaelp.doable.data.ServerJson
 import com.michaelp.doable.data.ServerRows
 import com.michaelp.doable.data.TaskEntity
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /** A task in a list's recycle bin (doable/deleted_tasks). */
 data class DeletedTask(
@@ -17,16 +18,20 @@ data class DeletedTask(
     val deletedAt: String?,
     val deletedBy: String?,
 ) {
+    /** What doable/deleted_tasks adds to each task row. */
+    @Serializable
+    private data class Extra(
+        @SerialName("steps_total") val stepsTotal: Int = 0,
+        @SerialName("deleted_at") val deletedAt: String? = null,
+        @SerialName("deleted_by") val deletedBy: String? = null,
+    )
+
     companion object {
         fun parse(result: JsonObject): List<DeletedTask> =
             result["tasks"]?.jsonArray?.map { e ->
                 val o = e.jsonObject
-                DeletedTask(
-                    task = ServerRows.task(o),
-                    stepsTotal = o["steps_total"]?.jsonPrimitive?.intOrNull ?: 0,
-                    deletedAt = o["deleted_at"]?.jsonPrimitive?.contentOrNull,
-                    deletedBy = o["deleted_by"]?.jsonPrimitive?.contentOrNull,
-                )
+                val extra = ServerJson.decodeFromJsonElement<Extra>(o)
+                DeletedTask(ServerRows.task(o), extra.stepsTotal, extra.deletedAt, extra.deletedBy)
             } ?: emptyList()
     }
 }

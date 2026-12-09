@@ -74,6 +74,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.michaelp.doable.DoableApp
+import com.michaelp.doable.data.ListKinds
 import com.michaelp.doable.reminders.ReminderScheduler
 import com.michaelp.doable.data.StepEntity
 import com.michaelp.doable.ui.Format
@@ -112,7 +113,7 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     val inMyDay = myDay?.date == vm.today()
     val listName = lists.firstOrNull { it.id == t.listId }?.name ?: ""
-    val shopping = lists.firstOrNull { it.id == t.listId }?.kind == "shopping"
+    val shopping = lists.firstOrNull { it.id == t.listId }?.kind == ListKinds.SHOPPING
     var assignMenu by remember { mutableStateOf(false) }
 
     Scaffold(
