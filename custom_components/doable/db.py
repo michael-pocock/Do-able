@@ -935,32 +935,43 @@ class Database(MsTables):
         rev = current["rev"]
         extra: dict[str, Any] = {}
         if apply:
-            if "completed_at" in apply:
-                apply["completed_by"] = user_id if apply["completed_at"] else None
-            moved = "list_id" in apply
-            rev = self._log(
-                "tasks",
-                task_id,
-                "update",
-                user_id,
-                list_id=apply.get("list_id", list_id),
-                prev_list_id=list_id if moved else None,
-                fields=apply,
-            )
-            self._update_row("tasks", {"id": task_id}, apply, rev)
-            if apply.get("completed_at") and current["completed_at"] is None:
-                next_id = self._repeat(user_id, self.get_task(task_id))
-                if next_id:
-                    extra["next_task_id"] = next_id
-                    rev = self.rev
-            if (apply.get("completed_at") or (moved and current["completed_at"])) and self._dedup_done(
-                user_id, apply.get("list_id", list_id), keep=task_id
-            ):
-                rev = self.rev
-            self._note_task(user_id, current, self.get_task(task_id))
+            rev, next_id = self._apply_task_update(user_id, current, apply)
+            if next_id:
+                extra["next_task_id"] = next_id
         result = self._result(rev, conflicts, self.get_task(task_id))
         result.update(extra)
         return result
+
+    def _apply_task_update(
+        self, user_id: str | None, current: dict[str, Any], apply: dict[str, Any]
+    ) -> tuple[int, str | None]:
+        """Write a task's changed fields and everything that follows from them.
+
+        The one path for task updates from phones (doable/mutate) and from HA todo entities:
+        who completed it, the change log, the next occurrence of a repeating task, removing
+        duplicate completed items, and shared-activity notifications. Returns the revision after
+        all of it and the id of the next occurrence, if one was made.
+        """
+        task_id, list_id = current["id"], current["list_id"]
+        if "completed_at" in apply:
+            apply["completed_by"] = user_id if apply["completed_at"] else None
+        moved = "list_id" in apply
+        target_list = apply.get("list_id", list_id)
+        rev = self._log(
+            "tasks", task_id, "update", user_id, list_id=target_list, prev_list_id=list_id if moved else None, fields=apply
+        )
+        self._update_row("tasks", {"id": task_id}, apply, rev)
+        next_id = None
+        if apply.get("completed_at") and current["completed_at"] is None:
+            next_id = self._repeat(user_id, self.get_task(task_id))
+            if next_id:
+                rev = self.rev
+        if (apply.get("completed_at") or (moved and current["completed_at"])) and self._dedup_done(
+            user_id, target_list, keep=task_id
+        ):
+            rev = self.rev
+        self._note_task(user_id, current, self.get_task(task_id))
+        return rev, next_id
 
     def _check_assignee(self, assignee: str | None, list_id: str) -> None:
         """Only a member of the task's list can be assigned to it."""
@@ -1362,16 +1373,8 @@ class Database(MsTables):
         apply, _ = self._merge(current, values, {})
         if not apply:
             return
-        if "completed_at" in apply:
-            apply["completed_by"] = user_id if apply["completed_at"] else None
         with self._transaction():
-            rev = self._log("tasks", task_id, "update", user_id, list_id=list_id, fields=apply)
-            self._update_row("tasks", {"id": task_id}, apply, rev)
-            if apply.get("completed_at") and current["completed_at"] is None:
-                self._repeat(user_id, self.get_task(task_id))
-            if apply.get("completed_at"):
-                self._dedup_done(user_id, list_id, keep=task_id)
-            self._note_task(user_id, current, self.get_task(task_id))
+            self._apply_task_update(user_id, current, apply)
 
     def entity_delete(self, user_id: str | None, list_id: str, task_ids: list[str]) -> None:
         with self._transaction():
