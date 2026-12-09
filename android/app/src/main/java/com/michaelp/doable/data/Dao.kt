@@ -49,6 +49,14 @@ data class ListRow(
 
 data class Suggestion(val title: String, val quantity: String?, @ColumnInfo(name = "last_added") val lastAdded: String?)
 
+/** A reminder of mine that should ring: on an open task in a live list. */
+data class ReminderAlarm(
+    @ColumnInfo(name = "task_id") val taskId: String,
+    @ColumnInfo(name = "remind_at") val remindAt: String,
+    val title: String,
+    @ColumnInfo(name = "list_name") val listName: String,
+)
+
 data class SmartCounts(
     @ColumnInfo(name = "my_day") val myDay: Int,
     val important: Int,
@@ -172,6 +180,26 @@ interface DoableDao {
 
     @Query("SELECT COUNT(*) FROM outbox")
     fun observeOutboxSize(): Flow<Int>
+
+    @Query(
+        """
+        SELECT r.task_id, r.remind_at, t.title, l.name AS list_name FROM reminders r
+        JOIN tasks t ON t.id = r.task_id AND t.deleted = 0 AND t.completed_at IS NULL
+        JOIN lists l ON l.id = t.list_id AND l.deleted = 0
+        WHERE r.deleted = 0
+        """,
+    )
+    fun observeReminderAlarms(): Flow<List<ReminderAlarm>>
+
+    @Query(
+        """
+        SELECT r.task_id, r.remind_at, t.title, l.name AS list_name FROM reminders r
+        JOIN tasks t ON t.id = r.task_id AND t.deleted = 0 AND t.completed_at IS NULL
+        JOIN lists l ON l.id = t.list_id AND l.deleted = 0
+        WHERE r.deleted = 0
+        """,
+    )
+    suspend fun reminderAlarms(): List<ReminderAlarm>
 
     // -- reads ---------------------------------------------------------------
 
