@@ -35,7 +35,7 @@ fun LoginScreen(auth: AuthRepository, error: String?, busy: Boolean, onError: (S
     fun signIn() {
         val base = auth.normaliseBaseUrl(address)
         if (base == null) {
-            onError("Enter your Home Assistant address, for example https://home.example.com")
+            onError("Enter your Home Assistant https address, for example https://home.example.com")
             return
         }
         onError(null)

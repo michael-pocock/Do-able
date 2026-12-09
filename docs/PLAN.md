@@ -117,7 +117,7 @@ The app uses the same public HTTPS address as the Companion app: HA behind nginx
 
 ### Authentication
 
-The app uses HA's standard OAuth2 login flow (the same one the Companion app uses): the user signs in once (password + MFA) in a browser tab, the app receives a refresh token, stores it encrypted (Android Keystore), and silently exchanges it for 30-minute access tokens. No long-lived access tokens, no certificate pinning. Re-login only if the token is revoked from the HA profile page.
+The app uses HA's standard OAuth2 login flow (the same one the Companion app uses): the user signs in once (password + MFA) in a browser tab, the app receives a refresh token (PKCE S256 protects the code on HA 2026.10 and later; only https addresses are accepted), stores it encrypted (Android Keystore), and silently exchanges it for 30-minute access tokens. No long-lived access tokens, no certificate pinning. Re-login only if the token is revoked from the HA profile page. Signing out revokes the refresh token at `/auth/revoke`.
 
 **Client id (needed before the Android app):** HA's login follows IndieAuth: the `client_id` is a URL, and a redirect to the app (`doable://auth-callback`) is only accepted if it is on the same host as the `client_id`, or if the page at the `client_id` lists it with `<link rel="redirect_uri" href="doable://auth-callback">`. HA's own Companion apps are special-cased in HA's code; Do-able is not. So Do-able needs a small static page that HA can fetch at login time. It is `site/index.html`, published by GitHub Pages at `https://michael-pocock.github.io/Do-able/`, which is the app's `client_id`.
 
@@ -245,7 +245,7 @@ Screen designs (static HTML mockups, 390x844) are in `docs/designs/`: Home, My D
 
 ## Security requirements
 
-1. **Entity exposure:** HA users can read all entity states, so a list becomes a `todo` entity only when `expose_entity` is on (default on for shared lists, off for single-owner lists).
+1. **Entity exposure:** HA users can read all entity states, so a list becomes a `todo` entity only when `expose_entity` is on (default on for shared lists, off for single-owner lists). Only the list's owner can switch it.
 2. **One central permission check** for every command and every `subscribe`/`changes` event: a user only ever receives data from lists they are a member of. Tests must try to read another user's list.
 3. **Minimal dependencies:** the integration runs with full HA access; use the standard library where possible and pin versions.
 4. **Attachments:** never in `/config/www`; sanitise file names (no path traversal), enforce 25 MB, serve with `Content-Disposition: attachment`.

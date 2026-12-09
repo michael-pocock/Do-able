@@ -48,7 +48,8 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.DOABLE_KEYSTORE_BASE64 }}
           DOABLE_KEYSTORE_PASSWORD: ${{ secrets.DOABLE_KEYSTORE_PASSWORD }}
-        if: env.KEYSTORE_BASE64 != ''
+        # Only main gets the release key: code on other branches never runs with it.
+        if: env.KEYSTORE_BASE64 != '' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/doable.jks"
           DOABLE_KEYSTORE_PATH="$RUNNER_TEMP/doable.jks" ./gradlew --no-configuration-cache assembleRelease
