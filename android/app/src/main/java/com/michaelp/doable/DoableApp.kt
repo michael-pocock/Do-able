@@ -11,6 +11,7 @@ import com.michaelp.doable.data.Repository
 import com.michaelp.doable.net.HaSocket
 import com.michaelp.doable.reminders.ReminderReceiver
 import com.michaelp.doable.reminders.ReminderScheduler
+import com.michaelp.doable.sync.HaApi
 import com.michaelp.doable.sync.SyncEngine
 import com.michaelp.doable.sync.SyncWorker
 import com.michaelp.doable.update.AppUpdater
@@ -38,6 +39,7 @@ class AppContainer(app: Application) {
         .build()
     val socket = HaSocket(http, auth)
     val sync = SyncEngine(db, auth, socket)
+    val api = HaApi(db, socket, sync)
     val updater = AppUpdater(app, http)
     val reminders = ReminderScheduler(app)
     val repo = Repository(db) {

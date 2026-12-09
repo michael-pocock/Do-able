@@ -185,103 +185,15 @@ class SyncEngine(
     }
 
     /** Caches HA people (id and name) so member names show offline. */
-    private suspend fun refreshUsers() {
+    internal suspend fun refreshUsers() {
         val users = socket.call("doable/users").jsonObject["users"] ?: return
         dao.setMeta(MetaEntity(Repository.META_USERS, users.toString()))
     }
 
-    /** People who can be added to lists. Needs a connection. */
-    suspend fun users(): List<Person> = runLock.withLock {
-        ensureConnected()
-        refreshUsers()
-        Person.parse(dao.meta(Repository.META_USERS))
-    }
+    /** Runs [block] under the lock every local write from the server takes, so it never interleaves with a sync round. */
+    internal suspend fun <T> locked(block: suspend () -> T): T = runLock.withLock { block() }
 
-    /**
-     * Sets who besides the owner has a list (owner only). Sharing changes are not queued
-     * offline: they take effect for other people at once, so they need the server.
-     */
-    suspend fun share(listId: String, userIds: List<String>, exposeEntity: Boolean? = null) = runLock.withLock {
-        ensureConnected()
-        val fields = buildMap<String, JsonElement> {
-            put("list_id", JsonPrimitive(listId))
-            put("user_ids", JsonArray(userIds.map(::JsonPrimitive)))
-            if (exposeEntity != null) put("expose_entity", JsonPrimitive(exposeEntity))
-        }
-        val result = socket.call("doable/share", fields).jsonObject
-        db.withTransaction {
-            dao.deleteMembersOfList(listId)
-            dao.upsertMembers(result["members"]!!.jsonArray.map { ServerRows.member(it.jsonObject) })
-            if (exposeEntity != null) dao.list(listId)?.let { dao.upsertLists(listOf(it.copy(exposeEntity = exposeEntity))) }
-        }
-    }
-
-    /** My default sharing for new lists, from my HA settings. Needs a connection. */
-    suspend fun defaultSharing(): DefaultSharing {
-        ensureConnected()
-        return DefaultSharing.parse(socket.call("doable/settings").jsonObject["settings"] as? JsonObject)
-    }
-
-    /** Saves my default sharing for new lists (the server applies it when a new list arrives). */
-    suspend fun setDefaultSharing(sharing: DefaultSharing) {
-        ensureConnected()
-        socket.call("doable/settings", mapOf("values" to JsonObject(sharing.toValues())))
-    }
-
-    /** All my settings kept in HA (doable/settings). Needs a connection. */
-    suspend fun settings(): JsonObject {
-        ensureConnected()
-        return socket.call("doable/settings").jsonObject["settings"] as? JsonObject ?: JsonObject(emptyMap())
-    }
-
-    /** Changes some of my settings kept in HA. */
-    suspend fun setSettings(values: Map<String, JsonElement>) {
-        ensureConnected()
-        socket.call("doable/settings", mapOf("values" to JsonObject(values)))
-    }
-
-    /** Leaves a list someone else shared with me; it disappears from this phone at once. */
-    suspend fun leave(listId: String) = runLock.withLock {
-        ensureConnected()
-        socket.call("doable/leave", mapOf("list_id" to JsonPrimitive(listId)))
-        db.withTransaction { removeList(listId) }
-    }
-
-    /** My To Do lists and whether each is synced into Do-able. Needs a connection. */
-    suspend fun msLists(): List<MsList> = MsList.parse(microsoft("lists"))
-
-    /** Whether one of my Do-able lists syncs with To Do. Needs a connection. */
-    suspend fun msListStatus(listId: String): MsList =
-        MsList.one(microsoft("list_status", mapOf("list_id" to JsonPrimitive(listId))))
-
-    /**
-     * Switches syncing of one list on or off. By [remoteId] (the settings switches), off removes the
-     * Do-able copy and leaves To Do alone; by [listId] (the list's menu), off keeps the list in both apps.
-     * Returns true when the Do-able list was removed.
-     */
-    suspend fun setMsListSync(listId: String?, remoteId: String?, enabled: Boolean): Boolean {
-        val args = buildMap<String, JsonElement> {
-            if (listId != null) put("list_id", JsonPrimitive(listId)) else put("remote_id", JsonPrimitive(remoteId))
-            put("enabled", JsonPrimitive(enabled))
-        }
-        val removed = microsoft("list_sync", args)["removed"]?.jsonPrimitive?.booleanOrNull == true
-        if (removed && listId == null) syncOnce()
-        return removed
-    }
-
-    /** A list's recycle bin, newest first. Needs a connection. */
-    suspend fun deletedTasks(listId: String): List<DeletedTask> {
-        ensureConnected()
-        return DeletedTask.parse(socket.call("doable/deleted_tasks", mapOf("list_id" to JsonPrimitive(listId))).jsonObject)
-    }
-
-    /** Microsoft To Do commands (doable/ms/status, link, unlink, sync); they need a connection. */
-    suspend fun microsoft(command: String, args: Map<String, JsonElement> = emptyMap()): JsonObject {
-        ensureConnected()
-        return socket.call("doable/ms/$command", args).jsonObject
-    }
-
-    private suspend fun ensureConnected() {
+    internal fun ensureConnected() {
         if (socket.status.value != HaSocket.Status.Connected) {
             throw IOException("Not connected to Home Assistant")
         }
@@ -314,7 +226,7 @@ class SyncEngine(
         }
     }
 
-    private suspend fun removeList(listId: String) {
+    internal suspend fun removeList(listId: String) {
         dao.deleteStepsOfList(listId); dao.deleteMyDayOfList(listId); dao.deleteRemindersOfList(listId)
         dao.deleteTasksOfList(listId); dao.deleteMembersOfList(listId); dao.deleteListPref(listId)
         dao.deleteList(listId)

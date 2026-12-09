@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 /** Who has a list, and the owner's changes to that (members, the HA to-do entity). */
 class ShareViewModel(app: DoableApp, private val listId: String) : ViewModel() {
     private val dao = app.container.repo.dao
-    private val sync = app.container.sync
+    private val api = app.container.api
 
     private fun <T> Flow<T>.state(initial: T): StateFlow<T> =
         stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -48,7 +48,7 @@ class ShareViewModel(app: DoableApp, private val listId: String) : ViewModel() {
             socket.status.map { it == HaSocket.Status.Connected }
                 .distinctUntilChanged()
                 .filter { it }
-                .collect { runCatching { sync.users() } }
+                .collect { runCatching { api.users() } }
         }
     }
 
@@ -58,7 +58,7 @@ class ShareViewModel(app: DoableApp, private val listId: String) : ViewModel() {
         _error.value = null
         viewModelScope.launch {
             try {
-                sync.share(listId, newMembers, expose)
+                api.share(listId, newMembers, expose)
             } catch (e: CommandException) {
                 _error.value = when (e.code) {
                     "not_owner" -> "Only the owner can change who has this list."

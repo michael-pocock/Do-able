@@ -27,7 +27,7 @@ data class MsScreenState(
 
 /** Linking a Microsoft account, its sync status, and which To Do lists sync. */
 class MicrosoftViewModel(app: DoableApp) : ViewModel() {
-    private val sync = app.container.sync
+    private val api = app.container.api
     private val _state = MutableStateFlow(MsScreenState())
     val state: StateFlow<MsScreenState> = _state.asStateFlow()
     private var polling: Job? = null
@@ -35,11 +35,11 @@ class MicrosoftViewModel(app: DoableApp) : ViewModel() {
     init { refresh() }
 
     private suspend fun load() {
-        runCatching { MsStatus.parse(sync.microsoft("status")) }
+        runCatching { MsStatus.parse(api.microsoft("status")) }
             .onSuccess { s -> _state.update { it.copy(status = s, error = null) } }
             .onFailure { _state.update { it.copy(error = "Connect to Home Assistant to see Microsoft To Do sync.") } }
         if (_state.value.status?.linked == true) {
-            runCatching { sync.msLists() }.onSuccess { l -> _state.update { it.copy(lists = l) } }
+            runCatching { api.msLists() }.onSuccess { l -> _state.update { it.copy(lists = l) } }
         }
     }
 
@@ -63,8 +63,8 @@ class MicrosoftViewModel(app: DoableApp) : ViewModel() {
         _state.update { s -> s.copy(switching = true, lists = s.lists.map { if (it == list) it.copy(synced = enabled) else it }) }
         viewModelScope.launch {
             try {
-                if (convert && list.listId != null) sync.setMsListSync(list.listId, null, false)
-                else sync.setMsListSync(null, list.remoteId, enabled)
+                if (convert && list.listId != null) api.setMsListSync(list.listId, null, false)
+                else api.setMsListSync(null, list.remoteId, enabled)
             } catch (e: CommandException) {
                 _state.update { it.copy(error = if (e.code == "busy") "Wait for the last list change to finish." else e.message) }
             } catch (e: Exception) {
@@ -85,7 +85,7 @@ class MicrosoftViewModel(app: DoableApp) : ViewModel() {
             _state.update { it.copy(busy = true) }
             var ok = false
             try {
-                sync.microsoft(command, args)
+                api.microsoft(command, args)
                 ok = true
             } catch (e: CommandException) {
                 _state.update { it.copy(error = e.message) }
