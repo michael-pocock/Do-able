@@ -19,12 +19,12 @@ jobs:
       run:
         working-directory: android
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Unit tests
         run: ./gradlew --no-configuration-cache testDebugUnitTest
       - name: Lint
@@ -53,7 +53,7 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/doable.jks"
           DOABLE_KEYSTORE_PATH="$RUNNER_TEMP/doable.jks" ./gradlew --no-configuration-cache assembleRelease
           rm "$RUNNER_TEMP/doable.jks"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: reports
@@ -61,11 +61,11 @@ jobs:
             android/app/build/reports/
             android/app/build/test-results/
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: doable-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: doable-apk
           path: android/app/build/outputs/apk/release/*.apk
