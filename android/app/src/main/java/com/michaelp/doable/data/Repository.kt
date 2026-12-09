@@ -115,30 +115,7 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         val newId = createList(source.name + " copy", source.icon, source.color, source.kind)
         db.withTransaction {
             val me = userId()
-            for (t in dao.tasksOfList(id)) {
-                val taskId = UUID.randomUUID().toString()
-                dao.upsertTasks(listOf(t.copy(id = taskId, listId = newId, createdAt = now(), createdBy = me, rev = 0)))
-                val values = buildMap {
-                    put("list_id", str(newId))
-                    put("title", str(t.title))
-                    put("position", str(t.position))
-                    if (t.notes.isNotEmpty()) put("notes", str(t.notes))
-                    if (t.important) put("important", JsonPrimitive(true))
-                    t.quantity?.let { put("quantity", str(it)) }
-                    t.due?.let { put("due", str(it)) }
-                    t.recurrence?.let { put("recurrence", str(it)) }
-                    t.completedAt?.let { put("completed_at", str(it)) }
-                }
-                queue("task", "create", taskId, values)
-                for (st in dao.stepsOfTask(t.id)) {
-                    val stepId = UUID.randomUUID().toString()
-                    dao.upsertSteps(listOf(st.copy(id = stepId, taskId = taskId, rev = 0)))
-                    queue(
-                        "step", "create", stepId,
-                        mapOf("task_id" to str(taskId), "title" to str(st.title), "position" to str(st.position), "done" to JsonPrimitive(st.done)),
-                    )
-                }
-            }
+            for (t in dao.tasksOfList(id)) copyTask(t, newId, t.position, me)
         }
         return newId
     }
@@ -385,30 +362,34 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         var last = dao.lastTaskPosition(listId)
         for (id in ids) {
             val t = dao.task(id) ?: continue
-            val taskId = UUID.randomUUID().toString()
             last = Positions.after(last)
-            dao.upsertTasks(listOf(t.copy(id = taskId, listId = listId, position = last, createdAt = now(), createdBy = me, rev = 0)))
-            val values = buildMap {
-                put("list_id", str(listId))
-                put("title", str(t.title))
-                put("position", str(last))
-                if (t.notes.isNotEmpty()) put("notes", str(t.notes))
-                if (t.important) put("important", JsonPrimitive(true))
-                t.quantity?.let { put("quantity", str(it)) }
-                t.due?.let { put("due", str(it)) }
-                t.recurrence?.let { put("recurrence", str(it)) }
-                t.completedAt?.let { put("completed_at", str(it)) }
-            }
-            queue("task", "create", taskId, values)
-            for (st in dao.stepsOfTask(t.id)) {
-                if (st.deleted) continue
-                val stepId = UUID.randomUUID().toString()
-                dao.upsertSteps(listOf(st.copy(id = stepId, taskId = taskId, rev = 0)))
-                queue(
-                    "step", "create", stepId,
-                    mapOf("task_id" to str(taskId), "title" to str(st.title), "position" to str(st.position), "done" to JsonPrimitive(st.done)),
-                )
-            }
+            copyTask(t, listId, last, me)
+        }
+    }
+
+    /** Queues a copy of a task, with its live steps, at [position] in [listId]. Runs inside a transaction. */
+    private suspend fun copyTask(t: TaskEntity, listId: String, position: String, me: String?) {
+        val taskId = UUID.randomUUID().toString()
+        dao.upsertTasks(listOf(t.copy(id = taskId, listId = listId, position = position, createdAt = now(), createdBy = me, rev = 0)))
+        val values = buildMap {
+            put("list_id", str(listId))
+            put("title", str(t.title))
+            put("position", str(position))
+            if (t.notes.isNotEmpty()) put("notes", str(t.notes))
+            if (t.important) put("important", JsonPrimitive(true))
+            t.quantity?.let { put("quantity", str(it)) }
+            t.due?.let { put("due", str(it)) }
+            t.recurrence?.let { put("recurrence", str(it)) }
+            t.completedAt?.let { put("completed_at", str(it)) }
+        }
+        queue("task", "create", taskId, values)
+        for (st in dao.stepsOfTask(t.id)) {
+            val stepId = UUID.randomUUID().toString()
+            dao.upsertSteps(listOf(st.copy(id = stepId, taskId = taskId, rev = 0)))
+            queue(
+                "step", "create", stepId,
+                mapOf("task_id" to str(taskId), "title" to str(st.title), "position" to str(st.position), "done" to JsonPrimitive(st.done)),
+            )
         }
     }
 
