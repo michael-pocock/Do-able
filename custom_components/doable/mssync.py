@@ -24,6 +24,7 @@ from homeassistant.helpers.event import async_call_later, async_track_time_inter
 
 from . import msgraph, quantity
 from .msgraph import KEEP, STEP_FIELDS, TASK_FIELDS, AuthError, GraphClient, GraphError
+from .db import next_occurrence_id
 from .positions import position_after
 from .store import DoableStore
 
@@ -682,7 +683,10 @@ class MsSync:
                 done.add(match["id"])
                 await guarded(ctx.reconcile, match, r, None, from_remote=True)
             else:
-                await ctx.create_local(r, fields)
+                # To Do's own next occurrence of a repeating task completed there this round takes
+                # the id Do-able gives its next occurrence, so the two are one task, not two.
+                after = ctx.done_there.get(fields["title"]) if not fields["done"] else None
+                await ctx.create_local(r, fields, next_occurrence_id(after) if after else None)
 
         # Changed in Do-able only, or deleted or moved away in Do-able.
         for tid, m in maps.items():
@@ -697,7 +701,12 @@ class MsSync:
         # New in Do-able, except copies an earlier round made by mistake (a task listed twice
         # in one delta was created twice; only one of them is paired).
         paired_here = [tasks[tid] for tid in maps if live_here(tid)]
+        # Do-able's next occurrence of a task just completed in To Do waits a round: To Do makes
+        # its own, which pairs with it by title next round. If To Do makes none, it goes then.
+        waiting = {next_occurrence_id(tid) for tid in ctx.done_here}
         for t in free:
+            if t["id"] in waiting:
+                continue
             if _sync_copy(t, paired_here, user_id):
                 _LOGGER.info("Removing a task Microsoft To Do sync created twice")
                 rnd.op(t["id"], "delete", "task", t["id"])
@@ -797,6 +806,10 @@ class _ListContext:
         self.rnd = rnd
         self.tz = sync.tz
         self.shopping = False  # a shopping list: quantities travel in the title, "Milk (16 oz)"
+        # Repeating tasks completed this round. Completing one makes a next occurrence on both
+        # sides (Do-able's _repeat, and To Do itself), and the two must pair, not be copied across.
+        self.done_here: set[str] = set()  # completed in Do-able, sent to To Do now
+        self.done_there: dict[str, str] = {}  # completed in To Do: title as To Do shows it -> task id
         positions = [t["position"] for t in state["tasks"].values() if t["position"]]
         self.last_position = max(positions) if positions else None
 
@@ -839,6 +852,11 @@ class _ListContext:
         replace = bool(to_remote) and _must_replace(to_remote, merged, remote)
         if to_remote and not replace:
             await self.client.request("PATCH", f"{self.base_url}/{remote_id}", self._remote_body(to_remote, merged))
+        if t["recurrence"]:
+            if to_remote.get("done"):
+                self.done_here.add(t["id"])
+            elif to_local.get("done"):
+                self.done_there[merged["title"]] = t["id"]
         values, base = self._local_values(t, to_local, r)
         if values:
             self.rnd.op(t["id"], "update", "task", t["id"], values, base)
@@ -980,9 +998,14 @@ class _ListContext:
             created = await self.client.request("POST", url, msgraph.step_to_remote(fields))
             self.rnd.steps.append({"step_id": s["id"], "task_id": t["id"], "remote_id": created["id"], "snapshot": fields})
 
-    async def create_local(self, r: dict[str, Any], fields: dict[str, Any]) -> None:
-        """A task new in Microsoft becomes a task in Do-able, with its steps and the person's reminder."""
-        task_id = str(uuid.uuid4())
+    async def create_local(self, r: dict[str, Any], fields: dict[str, Any], task_id: str | None = None) -> None:
+        """A task new in Microsoft becomes a task in Do-able, with its steps and the person's reminder.
+
+        task_id is given for To Do's next occurrence of a repeating task: Do-able makes that task
+        itself (with the steps copied), so its steps are left to pair by title next round.
+        """
+        next_of_repeat = task_id is not None
+        task_id = task_id or str(uuid.uuid4())
         self.last_position = position_after(self.last_position)
         values: dict[str, Any] = {
             "list_id": self.list_id,
@@ -1009,7 +1032,7 @@ class _ListContext:
         self.rnd.created_local.add(task_id)
         if fields["reminder"]:
             self._reminder_op(task_id, fields["reminder"])
-        items = await self._checklist(r, r["id"])
+        items = [] if next_of_repeat else await self._checklist(r, r["id"])
         last = None
         for i in items:
             step = msgraph.step_from_remote(i)
