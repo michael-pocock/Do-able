@@ -686,8 +686,7 @@ class MsSync:
             else:
                 # To Do's own next occurrence of a repeating task completed there this round takes
                 # the id Do-able gives its next occurrence, so the two are one task, not two.
-                after = ctx.done_there.get(fields["title"]) if not fields["done"] else None
-                await ctx.create_local(r, fields, next_occurrence_id(after) if after else None)
+                await ctx.create_local(r, fields, ctx.next_occurrence_for(fields))
 
         # Changed in Do-able only, or deleted or moved away in Do-able.
         for tid, m in maps.items():
@@ -702,12 +701,7 @@ class MsSync:
         # New in Do-able, except copies an earlier round made by mistake (a task listed twice
         # in one delta was created twice; only one of them is paired).
         paired_here = [tasks[tid] for tid in maps if live_here(tid)]
-        # Do-able's next occurrence of a task just completed in To Do waits a round: To Do makes
-        # its own, which pairs with it by title next round. If To Do makes none, it goes then.
-        waiting = {next_occurrence_id(tid) for tid in ctx.done_here}
-        for t in free:
-            if t["id"] in waiting:
-                continue
+        for t in ctx.not_waiting(free):
             if _sync_copy(t, paired_here, user_id):
                 _LOGGER.info("Removing a task Microsoft To Do sync created twice")
                 rnd.op(t["id"], "delete", "task", t["id"])
@@ -998,6 +992,20 @@ class _ListContext:
             fields = msgraph.step_from_local(s)
             created = await self.client.request("POST", url, msgraph.step_to_remote(fields))
             self.rnd.steps.append({"step_id": s["id"], "task_id": t["id"], "remote_id": created["id"], "snapshot": fields})
+
+    def not_waiting(self, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Tasks new in Do-able to send to To Do now.
+
+        Do-able's next occurrence of a task just completed in Do-able waits a round: To Do makes
+        its own, which pairs with it by title next round. If To Do makes none, it goes then.
+        """
+        waiting = {next_occurrence_id(tid) for tid in self.done_here}
+        return [t for t in tasks if t["id"] not in waiting]
+
+    def next_occurrence_for(self, fields: dict[str, Any]) -> str | None:
+        """Do-able's id for an open task from To Do that is the next occurrence of one completed there now."""
+        after = None if fields["done"] else self.done_there.get(fields["title"])
+        return next_occurrence_id(after) if after else None
 
     async def create_local(self, r: dict[str, Any], fields: dict[str, Any], task_id: str | None = None) -> None:
         """A task new in Microsoft becomes a task in Do-able, with its steps and the person's reminder.
