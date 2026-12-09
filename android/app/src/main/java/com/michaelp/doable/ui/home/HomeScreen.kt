@@ -190,8 +190,8 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
 
     Scaffold(
         bottomBar = {
-            // Always at the bottom, as in To Do.
-            Surface(tonalElevation = 2.dp) {
+            // Always at the bottom, as in To Do, on the same background as the lists.
+            Surface(color = MaterialTheme.colorScheme.background) {
                 Row(
                     Modifier.fillMaxWidth().navigationBarsPadding().padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -278,16 +278,6 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
                             onToggle = { toggleCollapsed(row.group.id) },
                         ) { action -> groupAction = action to row.group }
                     }
-                }
-            }
-            if (rows.isNotEmpty()) {
-                item(key = "hint") {
-                    Text(
-                        "Hold a list or group and drag to move it. Drop a list on a group's name to add it to that group.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = DoableColors.Muted,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                    )
                 }
             }
         }
