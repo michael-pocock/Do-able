@@ -60,4 +60,15 @@ class AuthTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun onlyHomeAssistantsOwnRefusalSignsOut() {
+        assertTrue(AuthRepository.loginRefused(400, """{"error":"invalid_grant"}"""))
+        assertTrue(AuthRepository.loginRefused(403, """{"error":"access_denied","error_description":"User is not active"}"""))
+        // A proxy's error page, an IP ban or a geo-block is not a refused login.
+        assertEquals(false, AuthRepository.loginRefused(403, "<html><body>403 Forbidden</body></html>"))
+        assertEquals(false, AuthRepository.loginRefused(400, "<html>400 Bad Request</html>"))
+        assertEquals(false, AuthRepository.loginRefused(403, ""))
+        assertEquals(false, AuthRepository.loginRefused(500, """{"error":"invalid_grant"}"""))
+    }
 }
