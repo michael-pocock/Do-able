@@ -56,7 +56,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,6 +69,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.michaelp.doable.DoableApp
@@ -85,19 +86,19 @@ import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
-import com.michaelp.doable.data.Repository
-import com.michaelp.doable.sync.Person as HaPerson
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
-    val repo = app.container.repo
-    val dao = repo.dao
-    val task by remember(taskId) { dao.observeTask(taskId) }.collectAsState(initial = null)
-    val steps by remember(taskId) { dao.observeSteps(taskId) }.collectAsState(initial = emptyList())
-    val myDay by remember(taskId) { dao.observeMyDayEntry(taskId) }.collectAsState(initial = null)
-    val reminder by remember(taskId) { dao.observeReminder(taskId) }.collectAsState(initial = null)
-    val lists by remember { repo.lists() }.collectAsState(initial = emptyList())
+    val vm = viewModel { TaskDetailViewModel(app, taskId) }
+    val task by vm.task.collectAsStateWithLifecycle()
+    val steps by vm.steps.collectAsStateWithLifecycle()
+    val myDay by vm.myDay.collectAsStateWithLifecycle()
+    val reminder by vm.reminder.collectAsStateWithLifecycle()
+    val lists by vm.lists.collectAsStateWithLifecycle()
+    val listMembers by vm.members.collectAsStateWithLifecycle()
+    val myId by vm.myId.collectAsStateWithLifecycle()
+    val names by vm.people.collectAsStateWithLifecycle()
     var loaded by remember { mutableStateOf(false) }
     LaunchedEffect(task) {
         if (task != null) loaded = true else if (loaded) back() // deleted elsewhere
@@ -109,13 +110,9 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
     var repeatMenu by remember { mutableStateOf(false) }
     var moveMenu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    val inMyDay = myDay?.date == repo.today()
+    val inMyDay = myDay?.date == vm.today()
     val listName = lists.firstOrNull { it.id == t.listId }?.name ?: ""
     val shopping = lists.firstOrNull { it.id == t.listId }?.kind == "shopping"
-    val listMembers by remember(t.listId) { dao.observeMembers(t.listId) }.collectAsState(initial = emptyList())
-    val usersJson by remember { dao.observeMeta(Repository.META_USERS) }.collectAsState(initial = null)
-    val myId by remember { dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
-    val names = remember(usersJson) { HaPerson.parse(usersJson).associate { it.id to it.name } }
     var assignMenu by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -130,7 +127,7 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
                             lists.filter { it.id != t.listId }.forEach { l ->
                                 DropdownMenuItem(text = { Text(l.name) }, onClick = {
                                     moveMenu = false
-                                    app.launchIo { repo.moveTask(t.id, l.id) }
+                                    vm.moveTo(l.id)
                                 })
                             }
                         }
@@ -146,26 +143,26 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
         ) {
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CheckCircle(t.done) { app.launchIo { repo.setCompleted(t.id, !t.done) } }
+                    CheckCircle(t.done) { vm.setCompleted(!t.done) }
                     EditableText(
                         value = t.title,
                         modifier = Modifier.weight(1f),
                         strike = t.done,
-                        onCommit = { if (it.isNotBlank()) app.launchIo { repo.setTitle(t.id, it.trim()) } },
+                        onCommit = { if (it.isNotBlank()) vm.setTitle(it.trim()) },
                     )
-                    IconButton(onClick = { app.launchIo { repo.setImportant(t.id, !t.important) } }) {
+                    IconButton(onClick = { vm.setImportant(!t.important) }) {
                         if (t.important) Icon(Icons.Filled.Star, "Remove importance", tint = DoableColors.Star)
                         else Icon(Icons.Outlined.StarOutline, "Mark as important", tint = DoableColors.Muted)
                     }
                 }
                 if (!shopping) {
-                    steps.forEach { step -> StepRow(app, step) }
-                    AddStepField { title -> app.launchIo { repo.addStep(t.id, title) } }
+                    steps.forEach { step -> StepRow(vm, step) }
+                    AddStepField { title -> vm.addStep(title) }
                 }
             }
 
             if (shopping) {
-                Card { QuantityField(t.quantity) { app.launchIo { repo.setQuantity(t.id, it) } } }
+                Card { QuantityField(t.quantity) { vm.setQuantity(it) } }
             }
 
             // Shared lists: assign the task to one of the list's members.
@@ -176,13 +173,13 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
                         Icons.Filled.Person,
                         t.assignee?.let { "Assigned to " + name(it) } ?: "Assign to",
                         t.assignee != null,
-                        onClear = t.assignee?.let { { app.launchIo { repo.setAssignee(t.id, null) } } },
+                        onClear = t.assignee?.let { { vm.setAssignee(null) } },
                     ) { assignMenu = true }
                     DropdownMenu(expanded = assignMenu, onDismissRequest = { assignMenu = false }) {
                         listMembers.sortedBy { if (it.userId == myId) "" else names[it.userId] ?: it.userId }.forEach { m ->
                             DropdownMenuItem(
                                 text = { Text(if (m.userId == myId) "Me" else names[m.userId] ?: "Someone") },
-                                onClick = { assignMenu = false; app.launchIo { repo.setAssignee(t.id, m.userId) } },
+                                onClick = { assignMenu = false; vm.setAssignee(m.userId) },
                             )
                         }
                     }
@@ -191,30 +188,26 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
 
             if (!shopping) Card {
                 Option(Icons.Filled.WbSunny, if (inMyDay) "Added to My Day" else "Add to My Day", inMyDay,
-                    onClear = if (inMyDay) ({ app.launchIo { repo.setInMyDay(t.id, false) } }) else null) {
-                    if (!inMyDay) app.launchIo { repo.setInMyDay(t.id, true) }
+                    onClear = if (inMyDay) ({ vm.setInMyDay(false) }) else null) {
+                    if (!inMyDay) vm.setInMyDay(true)
                 }
             }
 
             if (!shopping) Card {
                 Option(Icons.Filled.Notifications, Format.reminder(reminder?.remindAt) ?: "Remind me", reminder != null,
-                    onClear = reminder?.let { { app.launchIo { repo.setReminder(t.id, null) } } }) { pickReminder = true }
+                    onClear = reminder?.let { { vm.setReminder(null) } }) { pickReminder = true }
                 HorizontalDivider()
                 Option(Icons.Filled.CalendarMonth, Format.due(t.due) ?: "Add due date", t.due != null,
-                    onClear = t.due?.let { { app.launchIo { repo.setDue(t.id, null) } } }) { pickDue = true }
+                    onClear = t.due?.let { { vm.setDue(null) } }) { pickDue = true }
                 HorizontalDivider()
                 Box {
                     Option(Icons.Filled.Repeat, Format.repeat(t.recurrence) ?: "Repeat", t.recurrence != null,
-                        onClear = t.recurrence?.let { { app.launchIo { repo.setRecurrence(t.id, null) } } }) { repeatMenu = true }
+                        onClear = t.recurrence?.let { { vm.setRecurrence(null, t.due != null) } }) { repeatMenu = true }
                     DropdownMenu(expanded = repeatMenu, onDismissRequest = { repeatMenu = false }) {
                         Repeat.choices.forEach { (rule, label) ->
                             DropdownMenuItem(text = { Text(label) }, onClick = {
                                 repeatMenu = false
-                                app.launchIo {
-                                    repo.setRecurrence(t.id, rule)
-                                    // A repeat needs a start; To Do uses today.
-                                    if (rule != null && t.due == null) repo.setDue(t.id, LocalDate.now())
-                                }
+                                vm.setRecurrence(rule, hasDue = t.due != null)
                             })
                         }
                     }
@@ -222,7 +215,7 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
             }
 
             Card {
-                NotesField(t.notes) { app.launchIo { repo.setNotes(t.id, it) } }
+                NotesField(t.notes) { vm.setNotes(it) }
             }
 
             Text(
@@ -237,7 +230,7 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
     if (pickDue) {
         DateDialog(Format.parseDate(t.due) ?: LocalDate.now(), onDismiss = { pickDue = false }) { date ->
             pickDue = false
-            app.launchIo { repo.setDue(t.id, date) }
+            vm.setDue(date)
         }
     }
     val context = LocalContext.current
@@ -249,7 +242,7 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
     if (pickReminder) {
         ReminderDialog(onDismiss = { pickReminder = false }) { at ->
             pickReminder = false
-            app.launchIo { repo.setReminder(t.id, at) }
+            vm.setReminder(at)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
@@ -266,7 +259,7 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
-                    app.launchIo { repo.deleteTask(t.id) }
+                    vm.delete()
                 }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
@@ -311,21 +304,20 @@ private fun EditableText(value: String, modifier: Modifier, strike: Boolean = fa
 }
 
 @Composable
-private fun StepRow(app: DoableApp, step: StepEntity) {
-    val repo = app.container.repo
+private fun StepRow(vm: TaskDetailViewModel, step: StepEntity) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp)) {
-        CheckCircle(step.done) { app.launchIo { repo.setStepDone(step.id, !step.done) } }
+        CheckCircle(step.done) { vm.setStepDone(step.id, !step.done) }
         var text by remember(step.title) { mutableStateOf(step.title) }
         TextField(
             value = text,
             onValueChange = { text = it.replace("\n", "") },
             textStyle = MaterialTheme.typography.bodyLarge.copy(textDecoration = if (step.done) TextDecoration.LineThrough else null),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank() && text != step.title) app.launchIo { repo.setStepTitle(step.id, text.trim()) } }),
+            keyboardActions = KeyboardActions(onDone = { if (text.isNotBlank() && text != step.title) vm.setStepTitle(step.id, text.trim()) }),
             colors = transparentColors(),
-            modifier = Modifier.weight(1f).onFocusLost { if (text.isNotBlank() && text != step.title) app.launchIo { repo.setStepTitle(step.id, text.trim()) } },
+            modifier = Modifier.weight(1f).onFocusLost { if (text.isNotBlank() && text != step.title) vm.setStepTitle(step.id, text.trim()) },
         )
-        IconButton(onClick = { app.launchIo { repo.deleteStep(step.id) } }) { Icon(Icons.Filled.Close, "Delete step", tint = DoableColors.Muted) }
+        IconButton(onClick = { vm.deleteStep(step.id) }) { Icon(Icons.Filled.Close, "Delete step", tint = DoableColors.Muted) }
     }
 }
 
