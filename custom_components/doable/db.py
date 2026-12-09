@@ -743,16 +743,21 @@ class Database(MsTables):
                 try:
                     results.append(self._apply(user_id, op))
                     self.conn.execute(f"RELEASE op{index}")
-                except (OpError, sqlite3.IntegrityError) as err:
-                    # One bad op is refused on its own; the rest of the batch still applies.
+                except Exception as err:  # noqa: BLE001
+                    # One bad op is refused on its own; the rest of the batch still applies. An
+                    # unexpected error refuses only that op too, so one op can never make the
+                    # phone's whole batch fail again on every retry.
                     self.conn.execute(f"ROLLBACK TO op{index}")
                     del self.activity[noted:]
                     self.conn.execute(f"RELEASE op{index}")
                     if isinstance(err, OpError):
                         results.append({"status": "error", "error": err.code, "message": str(err)})
-                    else:
+                    elif isinstance(err, sqlite3.IntegrityError):
                         _LOGGER.warning("Refused %s %s: %s", op.get("op"), op.get("entity"), err)
                         results.append({"status": "error", "error": "invalid_value", "message": str(err)})
+                    else:
+                        _LOGGER.exception("Error applying %s %s", op.get("op"), op.get("entity"))
+                        results.append({"status": "error", "error": "server_error", "message": type(err).__name__})
             result = {"results": results, "rev": self.rev}
             self.conn.execute(
                 "INSERT INTO applied_mutations (user_id, client_id, result, at) VALUES (?, ?, ?, ?)",
@@ -991,7 +996,9 @@ class Database(MsTables):
         assignee = after["assignee"]
         if assignee and assignee != actor and (before is None or before["assignee"] != assignee):
             self.activity.append({**base, "kind": "assigned", "recipients": [assignee]})
-        if after["completed_at"] and (before is None or before["completed_at"] is None):
+        # Only a task that was open and is now done: a task created already done (a copy, a
+        # duplicated list, history brought in from Microsoft To Do) is nobody's news.
+        if after["completed_at"] and before is not None and before["completed_at"] is None:
             others = [m["user_id"] for m in self.members([lst["id"]]) if m["user_id"] != actor]
             if others:
                 self.activity.append({**base, "kind": "completed", "recipients": others})

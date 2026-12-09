@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 import json
 import logging
 from typing import Any
@@ -120,6 +121,20 @@ def account_name(token: dict[str, Any]) -> str:
 # -- REST client -------------------------------------------------------------
 
 
+def _retry_after(value: str | None) -> float:
+    """Seconds to wait from a Retry-After header (seconds, or an HTTP date), 1 to 60, else 5."""
+    if not value:
+        return 5.0
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            seconds = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError):
+            return 5.0
+    return min(max(seconds, 1.0), 60.0)
+
+
 class GraphClient:
     """Calls Graph as one person. Retries once after throttling."""
 
@@ -141,7 +156,7 @@ class GraphClient:
                 method, url, json=body, headers=self._headers, timeout=aiohttp.ClientTimeout(total=60)
             ) as resp:
                 if resp.status in (429, 503, 504) and attempt < 3:
-                    wait = min(float(resp.headers.get("Retry-After", "5") or 5), 60)
+                    wait = _retry_after(resp.headers.get("Retry-After"))
                     await asyncio.sleep(wait)
                     continue
                 if resp.status == 204:

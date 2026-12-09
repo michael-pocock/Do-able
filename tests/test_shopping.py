@@ -118,3 +118,41 @@ async def test_remove_duplicate_completed_items(hass, setup, make_client):  # no
     assert await live() == {open_milk, bread}
     binned = await anna.ok("doable/deleted_tasks", list_id=shop)
     assert {t["id"] for t in binned["tasks"]} >= {old, newer}
+
+
+async def test_entity_updates_keep_title_and_quantity(hass, setup, make_client):  # noqa: F811
+    """Ticking items in HA never moves a quantity into the title, or a bracketed title into the quantity."""
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    tasks_list, shop = new_id(), new_id()
+    await anna.mutate(
+        {"op": "create", "entity": "list", "id": tasks_list, "values": {"name": "Jobs"}},
+        {"op": "create", "entity": "task", "id": new_id(), "values": {"list_id": tasks_list, "title": "Paint", "quantity": "2 l"}},
+        {"op": "create", "entity": "list", "id": shop, "values": {"name": "Aldi", "kind": "shopping"}},
+        {"op": "create", "entity": "task", "id": new_id(), "values": {"list_id": shop, "title": "Bread (wholemeal)"}},
+    )
+    for list_id in (tasks_list, shop):
+        await anna.ok("doable/share", list_id=list_id, user_ids=[ben.user.id])
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    for list_id, summary in ((tasks_list, "Paint (2 l)"), (shop, "Bread (wholemeal)")):
+        entity_id = registry.async_get_entity_id("todo", "doable", f"doable_{list_id}")
+        await hass.services.async_call(
+            "todo", "update_item", {"item": summary, "status": "completed"}, target={"entity_id": entity_id}, blocking=True
+        )
+    await hass.async_block_till_done()
+    boot = await anna.ok("doable/bootstrap")
+    paint = next(t for t in boot["tasks"] if t["list_id"] == tasks_list)
+    bread = next(t for t in boot["tasks"] if t["list_id"] == shop)
+    assert (paint["title"], paint["quantity"]) == ("Paint", "2 l") and paint["completed_at"]
+    assert (bread["title"], bread["quantity"]) == ("Bread (wholemeal)", None) and bread["completed_at"]
+
+    # A rename in HA still reads the quantity back out.
+    entity_id = registry.async_get_entity_id("todo", "doable", f"doable_{tasks_list}")
+    await hass.services.async_call(
+        "todo", "update_item", {"item": "Paint (2 l)", "rename": "Primer (1 l)"}, target={"entity_id": entity_id}, blocking=True
+    )
+    await hass.async_block_till_done()
+    boot = await anna.ok("doable/bootstrap")
+    paint = next(t for t in boot["tasks"] if t["list_id"] == tasks_list)
+    assert (paint["title"], paint["quantity"]) == ("Primer", "1 l")

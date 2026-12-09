@@ -391,3 +391,27 @@ async def test_shared_activity_notifications(hass, setup, make_client, monkeypat
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=2))
     await hass.async_block_till_done(wait_background_tasks=True)
     assert sent == []
+
+
+async def test_share_with_a_switched_off_member(hass, setup, make_client):
+    """A member whose HA account is switched off doesn't block other sharing changes."""
+    anna = await make_client("Anna")
+    ben = await hass.auth.async_create_user("Ben")  # no connection: switching off would close it
+    eve = await make_client("Eve")
+    list_id = await make_list(anna)
+    await anna.ok("doable/share", list_id=list_id, user_ids=[ben.id])
+    await hass.auth.async_deactivate_user(ben)
+
+    result = await anna.ok("doable/share", list_id=list_id, user_ids=[ben.id, eve.user.id])
+    assert {m["user_id"] for m in result["members"]} == {anna.user.id, ben.id, eve.user.id}
+    # Adding a switched-off person who isn't on the list is still refused...
+    other = await hass.auth.async_create_user("Old")
+    await hass.auth.async_deactivate_user(other)
+    msg = await anna.call("doable/share", list_id=list_id, user_ids=[eve.user.id, other.id])
+    assert msg["error"]["code"] == "unknown_user"
+    # ...and someone else's list stays out of reach.
+    eve_list = await make_list(eve)
+    msg = await anna.call("doable/share", list_id=eve_list, user_ids=[anna.user.id])
+    assert msg["error"]["code"] == "not_found"
+    result = await anna.ok("doable/share", list_id=list_id, user_ids=[eve.user.id])
+    assert {m["user_id"] for m in result["members"]} == {anna.user.id, eve.user.id}
