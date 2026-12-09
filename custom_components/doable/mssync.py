@@ -23,6 +23,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 
 from . import msgraph, quantity
+from .db import Database
 from .msgraph import KEEP, STEP_FIELDS, TASK_FIELDS, AuthError, GraphClient, GraphError
 from .db import next_occurrence_id
 from .positions import position_after
@@ -145,7 +146,7 @@ class MsSync:
     # -- linking ---------------------------------------------------------------
 
     async def async_status(self, user_id: str) -> dict[str, Any]:
-        account = await self.store.async_read("ms_account", user_id)
+        account = await self.store.async_run(Database.ms_account, user_id)
         pending = self._pending.get(user_id)
         out: dict[str, Any] = {"configured": self.configured, "linked": account is not None}
         if self._lock(user_id).locked() or user_id in self._switching:
@@ -186,7 +187,7 @@ class MsSync:
             except (GraphError, aiohttp.ClientError, OSError, TimeoutError) as err:
                 pending["error"] = getattr(err, "code", "failed")
                 return
-            await self.store.async_read("ms_link", user_id, token["refresh_token"], msgraph.account_name(token))
+            await self.store.async_run(Database.ms_link, user_id, token["refresh_token"], msgraph.account_name(token))
             self._pending.pop(user_id, None)
             await self.async_sync_user(user_id)
 
@@ -196,7 +197,7 @@ class MsSync:
 
     async def async_pause(self, user_id: str, paused: bool) -> bool:
         """Pause or resume the person's sync; pausing stops a running round. False if not linked."""
-        if not await self.store.async_read("ms_set_paused", user_id, paused):
+        if not await self.store.async_run(Database.ms_set_paused, user_id, paused):
             return False
         running = self._rounds.get(user_id)
         if paused and running is not None:
@@ -212,11 +213,11 @@ class MsSync:
         """
         local = {
             lst["id"]: lst
-            for lst in await self.store.async_read("ms_owned_lists", user_id)
+            for lst in await self.store.async_run(Database.ms_owned_lists, user_id)
             if not lst["deleted"]
         }
-        remote = await self.store.async_read("ms_remote_lists", user_id)
-        paired = {p["remote_id"]: p["list_id"] for p in await self.store.async_read("ms_list_maps", user_id)}
+        remote = await self.store.async_run(Database.ms_remote_lists, user_id)
+        paired = {p["remote_id"]: p["list_id"] for p in await self.store.async_run(Database.ms_list_maps, user_id)}
         out: list[dict[str, Any]] = []
         for r in remote:
             list_id = paired.get(r["remote_id"])
@@ -238,10 +239,10 @@ class MsSync:
 
     async def async_list_status(self, user_id: str, list_id: str) -> dict[str, Any] | None:
         """Whether one Do-able list syncs, for its menu. None when it is not the person's."""
-        local = {lst["id"]: lst for lst in await self.store.async_read("ms_owned_lists", user_id) if not lst["deleted"]}
+        local = {lst["id"]: lst for lst in await self.store.async_run(Database.ms_owned_lists, user_id) if not lst["deleted"]}
         if list_id not in local:
             return None
-        pair = next((p for p in await self.store.async_read("ms_list_maps", user_id) if p["list_id"] == list_id), None)
+        pair = next((p for p in await self.store.async_run(Database.ms_list_maps, user_id) if p["list_id"] == list_id), None)
         return {"list_id": list_id, "remote_id": pair["remote_id"] if pair else None, "synced": pair is not None}
 
     async def async_set_list_sync(
@@ -282,12 +283,12 @@ class MsSync:
         (the switches' Remove) deletes the Do-able list, for everyone it is shared with, unless it is the Tasks list;
         To Do is never touched.
         """
-        local = {lst["id"]: lst for lst in await self.store.async_read("ms_owned_lists", user_id) if not lst["deleted"]}
-        remote = {r["remote_id"]: r for r in await self.store.async_read("ms_remote_lists", user_id)}
+        local = {lst["id"]: lst for lst in await self.store.async_run(Database.ms_owned_lists, user_id) if not lst["deleted"]}
+        remote = {r["remote_id"]: r for r in await self.store.async_run(Database.ms_remote_lists, user_id)}
         if (list_id is not None and list_id not in local) or (remote_id is not None and remote_id not in remote):
             return None
         remove = remote_id is not None and list_id is None and not enabled
-        pairs = await self.store.async_read("ms_list_maps", user_id)
+        pairs = await self.store.async_run(Database.ms_list_maps, user_id)
         pair = next((p for p in pairs if p["list_id"] == list_id or p["remote_id"] == remote_id), None)
         if pair is not None:
             list_id, remote_id = pair["list_id"], pair["remote_id"]
@@ -312,14 +313,14 @@ class MsSync:
                 choices.append(("local", list_id, enabled))
             if remote_id is not None:
                 choices.append(("remote", remote_id, enabled))
-            await self.store.async_read("ms_set_choices", user_id, choices)
+            await self.store.async_run(Database.ms_set_choices, user_id, choices)
             if not enabled and pair is not None:
-                await self.store.async_read("ms_drop_list_map", user_id, pair["list_id"])
+                await self.store.async_run(Database.ms_drop_list_map, user_id, pair["list_id"])
             if remove and pair is not None:
                 lst = local[pair["list_id"]]
                 if lst["inbox_of"] is None:  # removed for everyone it is shared with too
                     result = await self.store.async_write(
-                        "mutate", user_id, str(uuid.uuid4()),
+                        Database.mutate, user_id, str(uuid.uuid4()),
                         [{"op": "delete", "entity": "list", "id": lst["id"], "values": {}, "base": {}}],
                     )
                     removed = result["results"][0].get("status") == "applied"
@@ -334,7 +335,7 @@ class MsSync:
             running.cancel()  # a long round must not hold up unlinking
         self._tokens.pop(user_id, None)
         async with self._lock(user_id):
-            await self.store.async_read("ms_unlink", user_id)
+            await self.store.async_run(Database.ms_unlink, user_id)
 
     # -- rounds ------------------------------------------------------------------
 
@@ -344,7 +345,7 @@ class MsSync:
     async def async_sync_all(self) -> None:
         if not self.configured:
             return
-        for user_id in await self.store.async_read("ms_linked_users"):
+        for user_id in await self.store.async_run(Database.ms_linked_users):
             await self.async_sync_user(user_id)
 
     async def async_sync_user(self, user_id: str, list_id: str | None = None) -> dict[str, Any]:
@@ -375,7 +376,7 @@ class MsSync:
                     self._changed()
 
     async def _round(self, user_id: str, list_id: str | None = None) -> dict[str, Any]:
-        account = await self.store.async_read("ms_account", user_id)
+        account = await self.store.async_run(Database.ms_account, user_id)
         if account is None:
             return {"status": "not_linked"}
         if account.get("paused"):
@@ -393,19 +394,19 @@ class MsSync:
                 problems = await self._run(user_id, account, False, list_id)
         except AuthError as err:
             _LOGGER.warning("Microsoft sign-in for a Do-able user needs renewing: %s", err)
-            await self.store.async_read("ms_set_status", user_id, None, "sign_in_again")
+            await self.store.async_run(Database.ms_set_status, user_id, None, "sign_in_again")
             return {"status": "error", "error": "sign_in_again"}
         except (GraphError, aiohttp.ClientError, OSError, TimeoutError) as err:
             # aiohttp's ClientError covers a dropped connection or a cut-off answer, which are
             # not OSErrors; uncaught, the round would end without saving its status.
             _LOGGER.warning("Microsoft To Do sync failed: %s", err)
-            await self.store.async_read("ms_set_status", user_id, None, str(err)[:200])
+            await self.store.async_run(Database.ms_set_status, user_id, None, str(err)[:200])
             return {"status": "error", "error": str(err)[:200]}
         if problems:
-            await self.store.async_read("ms_set_status", user_id, _now(), "; ".join(problems)[:200])
+            await self.store.async_run(Database.ms_set_status, user_id, _now(), "; ".join(problems)[:200])
             _LOGGER.info("Microsoft To Do round took %.1fs: %s", time.monotonic() - started, problems)
             return {"status": "error", "error": "; ".join(problems)[:200]}
-        await self.store.async_read("ms_set_status", user_id, _now(), None)
+        await self.store.async_run(Database.ms_set_status, user_id, _now(), None)
         _LOGGER.debug("Microsoft To Do round took %.1fs", time.monotonic() - started)
         return {"status": "ok"}
 
@@ -414,7 +415,7 @@ class MsSync:
         session = async_get_clientsession(self.hass)
         client = GraphClient(session, await self._access_token(user_id, account, cached), str(self.tz))
         await self._sync_lists(user_id, client)
-        pairs = await self.store.async_read("ms_list_maps", user_id)
+        pairs = await self.store.async_run(Database.ms_list_maps, user_id)
         if list_id is not None:
             pairs = [p for p in pairs if p["list_id"] == list_id]
         gate = asyncio.Semaphore(PARALLEL_LISTS)
@@ -440,7 +441,7 @@ class MsSync:
         token = await msgraph.refresh(session, self.tenant, self.client_id, account["refresh_token"])
         refresh_token = token.get("refresh_token") or account["refresh_token"]
         if refresh_token != account["refresh_token"]:
-            await self.store.async_read("ms_set_token", user_id, refresh_token)
+            await self.store.async_run(Database.ms_set_token, user_id, refresh_token)
         account["refresh_token"] = refresh_token
         try:
             lifetime = float(token.get("expires_in", 0))
@@ -456,7 +457,7 @@ class MsSync:
         """Apply the round's local ops; remember the revision each op produced for its task."""
         for start in range(0, len(rnd.ops), MAX_OPS):
             ops = rnd.ops[start : start + MAX_OPS]
-            result = await self.store.async_write("mutate", user_id, str(uuid.uuid4()), ops)
+            result = await self.store.async_write(Database.mutate, user_id, str(uuid.uuid4()), ops)
             for op, owner, res in zip(ops, rnd.owners[start : start + MAX_OPS], result["results"], strict=False):
                 rev = res.get("rev")
                 if isinstance(rev, int):
@@ -479,11 +480,11 @@ class MsSync:
             for r in remote_lists
             if r.get("isOwner", True) and r.get("wellknownListName") not in ("flaggedEmails",)
         }
-        await self.store.async_read("ms_save_remote_lists", user_id, list(remote.values()))
-        choices = await self.store.async_read("ms_choices", user_id)
-        inbox_id = await self.store.async_write("ensure_inbox", user_id)
-        local = {lst["id"]: lst for lst in await self.store.async_read("ms_owned_lists", user_id)}
-        pairs = await self.store.async_read("ms_list_maps", user_id)
+        await self.store.async_run(Database.ms_save_remote_lists, user_id, list(remote.values()))
+        choices = await self.store.async_run(Database.ms_choices, user_id)
+        inbox_id = await self.store.async_write(Database.ensure_inbox, user_id)
+        local = {lst["id"]: lst for lst in await self.store.async_run(Database.ms_owned_lists, user_id)}
+        pairs = await self.store.async_run(Database.ms_list_maps, user_id)
         paired_local = {p["list_id"] for p in pairs}
         paired_remote = {p["remote_id"] for p in pairs}
         rnd = _Round()
@@ -507,7 +508,7 @@ class MsSync:
             r = remote.get(pair["remote_id"])
             if r is None or lst is None or lst["deleted"]:
                 # A list deleted on one side is not deleted on the other: unpair it.
-                await self.store.async_read("ms_drop_list_map", user_id, pair["list_id"])
+                await self.store.async_run(Database.ms_drop_list_map, user_id, pair["list_id"])
                 continue
             name = pair["name"]
             if lst["inbox_of"] is None:
@@ -528,8 +529,8 @@ class MsSync:
                 if to_remote:
                     await client.request("PATCH", f"/me/todo/lists/{r['id']}", {"displayName": name})
             if name != pair["name"]:
-                await self.store.async_read(
-                    "ms_save_list_map", user_id, pair["list_id"], pair["remote_id"], name, pair["delta_link"]
+                await self.store.async_run(
+                    Database.ms_save_list_map, user_id, pair["list_id"], pair["remote_id"], name, pair["delta_link"]
                 )
 
         # Lists switched off on either side stay out. A Do-able list without a choice pairs with a
@@ -569,7 +570,7 @@ class MsSync:
 
         await self._mutate(user_id, rnd)
         for list_id, remote_id, name in new_pairs:
-            await self.store.async_read("ms_save_list_map", user_id, list_id, remote_id, name, None)
+            await self.store.async_run(Database.ms_save_list_map, user_id, list_id, remote_id, name, None)
 
     # -- tasks -----------------------------------------------------------------------
 
@@ -600,14 +601,14 @@ class MsSync:
         removed = {i["id"] for i in items if "@removed" in i}
         changed = [i for i in items if "@removed" not in i]
         changed.sort(key=lambda i: i.get("createdDateTime") or "")
-        state = await self.store.async_read("ms_list_state", user_id, list_id)
+        state = await self.store.async_run(Database.ms_list_state, user_id, list_id)
         tasks: dict[str, dict[str, Any]] = state["tasks"]
         maps: dict[str, dict[str, Any]] = state["maps"]
         by_remote = {m["remote_id"]: tid for tid, m in maps.items()}
         rnd = _Round()
         done: set[str] = set()
         ctx = _ListContext(self, user_id, client, base_url, list_id, state, rnd)
-        lst = await self.store.async_read("get_list", list_id)
+        lst = await self.store.async_run(Database.get_list, list_id)
         ctx.shopping = bool(lst and lst.get("kind") == "shopping")
 
         def live_here(tid: str) -> bool:
@@ -719,7 +720,7 @@ class MsSync:
             p["synced_rev"] = max(p["synced_rev"], rnd.revs.get(p["task_id"], 0))
             pairs.append(p)
         steps = [s for s in rnd.steps if s["task_id"] not in lost and s["step_id"] not in rnd.failed]
-        await self.store.async_read("ms_save_pairs", user_id, pairs, steps, rnd.drop_tasks, rnd.drop_steps)
+        await self.store.async_run(Database.ms_save_pairs, user_id, pairs, steps, rnd.drop_tasks, rnd.drop_steps)
 
         problem = None
         deleted = 0
@@ -736,7 +737,7 @@ class MsSync:
             for _tid, rid in rnd.remote_deletes:
                 await ctx.delete_remote(rid)
             deleted = len(rnd.remote_deletes)
-            await self.store.async_read("ms_save_pairs", user_id, [], [], [tid for tid, _ in rnd.remote_deletes], [])
+            await self.store.async_run(Database.ms_save_pairs, user_id, [], [], [tid for tid, _ in rnd.remote_deletes], [])
 
         if rnd.failed:
             problem = problem or f"{len(rnd.failed_owners)} tasks from To Do not saved in list {pair['name']}"
@@ -751,7 +752,7 @@ class MsSync:
             next_link = pair["delta_link"]
         else:
             next_link = delta_link or pair["delta_link"]
-        await self.store.async_read("ms_save_list_map", user_id, list_id, pair["remote_id"], pair["name"], next_link)
+        await self.store.async_run(Database.ms_save_list_map, user_id, list_id, pair["remote_id"], pair["name"], next_link)
         _LOGGER.info(
             "Microsoft To Do list synced: %d changes read, %d ops, %d not applied, %d deleted in To Do, %d held back",
             len(items), len(rnd.ops), len(rnd.failed), deleted, len(rnd.remote_deletes) - deleted,

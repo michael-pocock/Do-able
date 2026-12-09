@@ -74,7 +74,7 @@ def _error(connection, msg_id: int, err: OpError) -> None:
 async def ws_bootstrap(hass, connection, msg) -> None:
     """Everything the user may see, and the current revision."""
     user_id = _user_id(connection)
-    result = await _store(hass).async_write("bootstrap", user_id)
+    result = await _store(hass).async_write(Database.bootstrap, user_id)
     connection.send_result(msg["id"], result)
 
 
@@ -85,7 +85,7 @@ async def ws_bootstrap(hass, connection, msg) -> None:
 async def ws_changes(hass, connection, msg) -> None:
     """Changes after since_rev that the user may see."""
     user_id = _user_id(connection)
-    result = await _store(hass).async_read("changes_for", user_id, msg["since_rev"])
+    result = await _store(hass).async_run(Database.changes_for, user_id, msg["since_rev"])
     connection.send_result(msg["id"], result)
 
 
@@ -100,7 +100,7 @@ async def ws_subscribe(hass, connection, msg) -> None:
     msg_id = msg["id"]
     state: dict[str, Any] = {"rev": msg.get("since_rev")}
     if state["rev"] is None:
-        state["rev"] = await store.async_read("current_rev")
+        state["rev"] = await store.async_run(Database.current_rev)
     lock = asyncio.Lock()
     pending = {"again": False}
 
@@ -111,7 +111,7 @@ async def ws_subscribe(hass, connection, msg) -> None:
         async with lock:
             while True:
                 pending["again"] = False
-                result = await store.async_read("changes_for", user_id, state["rev"])
+                result = await store.async_run(Database.changes_for, user_id, state["rev"])
                 if not Database.is_empty(result):
                     connection.send_message(websocket_api.event_message(msg_id, result))
                 state["rev"] = result["rev"]
@@ -140,7 +140,7 @@ async def ws_mutate(hass, connection, msg) -> None:
     """Apply a batch of changes. Each op is applied, in conflict, or refused."""
     user_id = _user_id(connection)
     store = _store(hass)
-    result = await store.async_write("mutate", user_id, msg["client_id"], msg["ops"])
+    result = await store.async_write(Database.mutate, user_id, msg["client_id"], msg["ops"])
     created = [
         op["id"] for op, res in zip(msg["ops"], result.get("results", []), strict=False)
         if op["op"] == "create" and op["entity"] == "list" and res.get("status") == "applied"
@@ -157,7 +157,7 @@ async def _default_share(hass, user_id: str, list_ids: list[str]) -> None:
     no longer in the household are skipped; a list that can't be shared is left as it is.
     """
     store = _store(hass)
-    settings = await store.async_read("settings", user_id)
+    settings = await store.async_run(Database.settings, user_id)
     wanted = settings.get("default_share_users")
     if not settings.get("default_share") or not isinstance(wanted, list):
         return
@@ -167,7 +167,7 @@ async def _default_share(hass, user_id: str, list_ids: list[str]) -> None:
         return
     for list_id in list_ids:
         try:
-            await store.async_write("share", user_id, list_id, users, None)
+            await store.async_write(Database.share, user_id, list_id, users, None)
         except OpError as err:
             _LOGGER.debug("Default sharing skipped for a new list: %s", err)
 
@@ -187,14 +187,14 @@ async def ws_share(hass, connection, msg) -> None:
     allowed = {u["id"] for u in await _people(hass)}
     # Someone already on the list stays allowed after their HA account is switched off, so the
     # owner can still change the rest of the sharing (the app sends the whole member set).
-    current = {m["user_id"] for m in await _store(hass).async_read("members", [msg["list_id"]])}
+    current = {m["user_id"] for m in await _store(hass).async_run(Database.members, [msg["list_id"]])}
     unknown = set(msg["user_ids"]) - allowed - current
     if unknown:
         connection.send_error(msg["id"], "unknown_user", "Not a household member")
         return
     try:
         result = await _store(hass).async_write(
-            "share", user_id, msg["list_id"], msg["user_ids"], msg.get("expose_entity")
+            Database.share, user_id, msg["list_id"], msg["user_ids"], msg.get("expose_entity")
         )
     except OpError as err:
         _error(connection, msg["id"], err)
@@ -208,7 +208,7 @@ async def ws_leave(hass, connection, msg) -> None:
     """Leave a list someone else shared with you."""
     user_id = _user_id(connection)
     try:
-        result = await _store(hass).async_write("leave", user_id, msg["list_id"])
+        result = await _store(hass).async_write(Database.leave, user_id, msg["list_id"])
     except OpError as err:
         _error(connection, msg["id"], err)
         return
@@ -221,7 +221,7 @@ async def ws_deleted_tasks(hass, connection, msg) -> None:
     """A list's recycle bin. Restoring is the ordinary "restore" op through doable/mutate."""
     user_id = _user_id(connection)
     try:
-        tasks = await _store(hass).async_read("deleted_tasks", user_id, msg["list_id"])
+        tasks = await _store(hass).async_run(Database.deleted_tasks, user_id, msg["list_id"])
     except OpError as err:
         _error(connection, msg["id"], err)
         return
@@ -258,9 +258,9 @@ async def ws_settings(hass, connection, msg) -> None:
     store = _store(hass)
     try:
         if msg.get("values"):
-            result = await store.async_write("set_settings", user_id, msg["values"])
+            result = await store.async_write(Database.set_settings, user_id, msg["values"])
         else:
-            result = await store.async_read("settings", user_id)
+            result = await store.async_run(Database.settings, user_id)
     except OpError as err:
         _error(connection, msg["id"], err)
         return
@@ -345,7 +345,7 @@ async def ws_ms_list_status(hass, connection, msg) -> None:
     user_id = _user_id(connection)
     sync = _ms(hass)
     status = None
-    if sync is not None and await sync.store.async_read("ms_account", user_id) is not None:
+    if sync is not None and await sync.store.async_run(Database.ms_account, user_id) is not None:
         status = await sync.async_list_status(user_id, msg["list_id"])
     if status is None:
         connection.send_error(msg["id"], "not_found", "No such list of yours, or To Do is not linked")
