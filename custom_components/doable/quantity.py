@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 MAX_QUANTITY = 32
-_TRAILING = re.compile(r"^(.*\S)\s*\(([^()]{1,%d})\)\s*$" % MAX_QUANTITY)
+_TRAILING = re.compile(rf"^(.*\S)\s*\(([^()]{{1,{MAX_QUANTITY}}})\)\s*$")
 
 
 def join(title: str, quantity: str | None) -> str:

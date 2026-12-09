@@ -17,6 +17,8 @@ from .msgraph import GraphError
 from .mssync import ListBusy
 from .store import DoableStore
 
+_LOGGER = logging.getLogger(__name__)
+
 OP_SCHEMA = vol.Schema(
     {
         vol.Required("op"): vol.In(["create", "update", "delete", "restore"]),
@@ -167,7 +169,7 @@ async def _default_share(hass, user_id: str, list_ids: list[str]) -> None:
         try:
             await store.async_write("share", user_id, list_id, users, None)
         except OpError as err:
-            logging.getLogger(__name__).debug("Default sharing skipped for a new list: %s", err)
+            _LOGGER.debug("Default sharing skipped for a new list: %s", err)
 
 
 @websocket_api.websocket_command(

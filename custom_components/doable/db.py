@@ -8,6 +8,7 @@ can be tested on its own.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import contextlib
 from datetime import UTC, date, datetime, timedelta
 import json
 import logging
@@ -377,8 +378,7 @@ class Database(MsTables):
                 f"doable.db has schema {version}, newer than this version of Do-able ({SCHEMA_VERSION})"
             )
         for target in range(version + 1, SCHEMA_VERSION + 1):
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
+            with self._transaction():
                 for statement in MIGRATIONS[target].split(";"):
                     if statement.strip():
                         self.conn.execute(statement)
@@ -386,10 +386,6 @@ class Database(MsTables):
                 if target == 1:
                     self._set_meta("rev", "0")
                     self._set_meta("pruned_rev", "0")
-                self.conn.execute("COMMIT")
-            except Exception:
-                self.conn.execute("ROLLBACK")
-                raise
 
     def close(self) -> None:
         """Checkpoint and close."""
@@ -532,13 +528,8 @@ class Database(MsTables):
         if row is not None:
             return row[0]
         list_id = str(uuid.uuid4())
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self._transaction():
             self._create_list(user_id, list_id, {"name": "Tasks"}, inbox=True)
-            self.conn.execute("COMMIT")
-        except Exception:
-            self.conn.execute("ROLLBACK")
-            raise
         return list_id
 
     # -- bootstrap and changes --------------------------------------------
@@ -734,38 +725,36 @@ class Database(MsTables):
         if stored:
             return json.loads(stored[0]) | {"duplicate": True}
 
-        self.conn.execute("BEGIN IMMEDIATE")
         try:
-            results = []
-            for index, op in enumerate(ops):
-                self.conn.execute(f"SAVEPOINT op{index}")
-                noted = len(self.activity)
-                try:
-                    results.append(self._apply(user_id, op))
-                    self.conn.execute(f"RELEASE op{index}")
-                except Exception as err:  # noqa: BLE001
-                    # One bad op is refused on its own; the rest of the batch still applies. An
-                    # unexpected error refuses only that op too, so one op can never make the
-                    # phone's whole batch fail again on every retry.
-                    self.conn.execute(f"ROLLBACK TO op{index}")
-                    del self.activity[noted:]
-                    self.conn.execute(f"RELEASE op{index}")
-                    if isinstance(err, OpError):
-                        results.append({"status": "error", "error": err.code, "message": str(err)})
-                    elif isinstance(err, sqlite3.IntegrityError):
-                        _LOGGER.warning("Refused %s %s: %s", op.get("op"), op.get("entity"), err)
-                        results.append({"status": "error", "error": "invalid_value", "message": str(err)})
-                    else:
-                        _LOGGER.exception("Error applying %s %s", op.get("op"), op.get("entity"))
-                        results.append({"status": "error", "error": "server_error", "message": type(err).__name__})
-            result = {"results": results, "rev": self.rev}
-            self.conn.execute(
-                "INSERT INTO applied_mutations (user_id, client_id, result, at) VALUES (?, ?, ?, ?)",
-                (user_id, client_id, json.dumps(result), _now()),
-            )
-            self.conn.execute("COMMIT")
+            with self._transaction():
+                results = []
+                for index, op in enumerate(ops):
+                    self.conn.execute(f"SAVEPOINT op{index}")
+                    noted = len(self.activity)
+                    try:
+                        results.append(self._apply(user_id, op))
+                        self.conn.execute(f"RELEASE op{index}")
+                    except Exception as err:  # noqa: BLE001
+                        # One bad op is refused on its own; the rest of the batch still applies. An
+                        # unexpected error refuses only that op too, so one op can never make the
+                        # phone's whole batch fail again on every retry.
+                        self.conn.execute(f"ROLLBACK TO op{index}")
+                        del self.activity[noted:]
+                        self.conn.execute(f"RELEASE op{index}")
+                        if isinstance(err, OpError):
+                            results.append({"status": "error", "error": err.code, "message": str(err)})
+                        elif isinstance(err, sqlite3.IntegrityError):
+                            _LOGGER.warning("Refused %s %s: %s", op.get("op"), op.get("entity"), err)
+                            results.append({"status": "error", "error": "invalid_value", "message": str(err)})
+                        else:
+                            _LOGGER.exception("Error applying %s %s", op.get("op"), op.get("entity"))
+                            results.append({"status": "error", "error": "server_error", "message": type(err).__name__})
+                result = {"results": results, "rev": self.rev}
+                self.conn.execute(
+                    "INSERT INTO applied_mutations (user_id, client_id, result, at) VALUES (?, ?, ?, ?)",
+                    (user_id, client_id, json.dumps(result), _now()),
+                )
         except Exception:
-            self.conn.execute("ROLLBACK")
             self.touched_lists = set()
             raise
         return result
@@ -814,10 +803,8 @@ class Database(MsTables):
                 if isinstance(seen, bool):
                     seen = int(seen)
                 if key == "completed_at" and seen is not None:
-                    try:
+                    with contextlib.suppress(TypeError, ValueError):
                         seen = datetime.fromisoformat(seen).isoformat()
-                    except (TypeError, ValueError):
-                        pass
                 if seen != now:
                     if key == "completed_at" and value is not None and now is None:
                         apply[key] = value  # done wins
@@ -890,9 +877,8 @@ class Database(MsTables):
             if apply:
                 rev = self._log("lists", list_id, "update", user_id, list_id=list_id, fields=apply)
                 self._update_row("lists", {"id": list_id}, apply, rev)
-                if apply.get("dedup_done"):
-                    if self._dedup_done(user_id, list_id):
-                        rev = self.rev
+                if apply.get("dedup_done") and self._dedup_done(user_id, list_id):
+                    rev = self.rev
             return self._result(rev, conflicts, self.get_list(list_id))
         if current["owner_id"] != user_id:
             raise OpError("not_owner")
@@ -972,9 +958,10 @@ class Database(MsTables):
                 if next_id:
                     extra["next_task_id"] = next_id
                     rev = self.rev
-            if apply.get("completed_at") or (moved and current["completed_at"]):
-                if self._dedup_done(user_id, apply.get("list_id", list_id), keep=task_id):
-                    rev = self.rev
+            if (apply.get("completed_at") or (moved and current["completed_at"])) and self._dedup_done(
+                user_id, apply.get("list_id", list_id), keep=task_id
+            ):
+                rev = self.rev
             self._note_task(user_id, current, self.get_task(task_id))
         result = self._result(rev, conflicts, self.get_task(task_id))
         result.update(extra)
@@ -1310,8 +1297,7 @@ class Database(MsTables):
         if current["deleted"]:
             raise OpError("deleted")
         wanted = set(member_ids) - {user_id}
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self._transaction():
             existing = {m["user_id"] for m in self.members([list_id]) if m["role"] != ROLE_OWNER}
             for uid in sorted(wanted - existing):
                 self._set_member(user_id, list_id, uid, ROLE_MEMBER)
@@ -1324,10 +1310,6 @@ class Database(MsTables):
             if expose is not None and bool(expose) != current["expose_entity"]:
                 rev = self._log("lists", list_id, "update", user_id, list_id=list_id, fields=["expose_entity"])
                 self._update_row("lists", {"id": list_id}, {"expose_entity": int(expose)}, rev)
-            self.conn.execute("COMMIT")
-        except Exception:
-            self.conn.execute("ROLLBACK")
-            raise
         return {"list_id": list_id, "members": self.members([list_id]), "rev": self.rev}
 
     def leave(self, user_id: str, list_id: str) -> dict[str, Any]:
@@ -1339,13 +1321,8 @@ class Database(MsTables):
             raise OpError("not_found")
         if current["owner_id"] == user_id:
             raise OpError("owner", "the owner deletes the list instead")
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self._transaction():
             self._set_member(user_id, list_id, user_id, ROLE_MEMBER, removed=True)
-            self.conn.execute("COMMIT")
-        except Exception:
-            self.conn.execute("ROLLBACK")
-            raise
         return {"list_id": list_id, "rev": self.rev}
 
     # -- settings ----------------------------------------------------------
@@ -1360,8 +1337,7 @@ class Database(MsTables):
         current = self.settings(user_id)
         if len(current.keys() | values.keys()) > MAX_SETTINGS:
             raise OpError("too_many_settings")
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self._transaction():
             for key, value in values.items():
                 if current.get(key) == value and key in current:
                     continue
@@ -1371,10 +1347,6 @@ class Database(MsTables):
                     " ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value, rev = excluded.rev",
                     (user_id, key, json.dumps(value), rev),
                 )
-            self.conn.execute("COMMIT")
-        except Exception:
-            self.conn.execute("ROLLBACK")
-            raise
         return self.settings(user_id)
 
     # -- HA todo entity writes (no base values: last writer wins) ----------
@@ -1387,13 +1359,8 @@ class Database(MsTables):
         ).fetchone()[0]
         values.setdefault("position", position_after(last))
         task_id = str(uuid.uuid4())
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self._transaction():
             self._insert_task(user_id, task_id, values)
-            self.conn.execute("COMMIT")
-        except Exception:
-            self.conn.execute("ROLLBACK")
-            raise
         return task_id
 
     def entity_update(self, user_id: str | None, list_id: str, task_id: str, values: dict[str, Any]) -> None:
@@ -1407,8 +1374,7 @@ class Database(MsTables):
             return
         if "completed_at" in apply:
             apply["completed_by"] = user_id if apply["completed_at"] else None
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self._transaction():
             rev = self._log("tasks", task_id, "update", user_id, list_id=list_id, fields=apply)
             self._update_row("tasks", {"id": task_id}, apply, rev)
             if apply.get("completed_at") and current["completed_at"] is None:
@@ -1416,41 +1382,27 @@ class Database(MsTables):
             if apply.get("completed_at"):
                 self._dedup_done(user_id, list_id, keep=task_id)
             self._note_task(user_id, current, self.get_task(task_id))
-            self.conn.execute("COMMIT")
-        except Exception:
-            self.conn.execute("ROLLBACK")
-            raise
 
     def entity_delete(self, user_id: str | None, list_id: str, task_ids: list[str]) -> None:
         self.touched_lists = set()
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self._transaction():
             for task_id in task_ids:
                 current = self.get_task(task_id)
                 if current is None or current["list_id"] != list_id or current["deleted"]:
                     raise OpError("not_found", task_id)
                 rev = self._log("tasks", task_id, "delete", user_id, list_id=list_id, fields=["deleted"])
                 self._update_row("tasks", {"id": task_id}, {"deleted": 1}, rev)
-            self.conn.execute("COMMIT")
-        except Exception:
-            self.conn.execute("ROLLBACK")
-            raise
 
     # -- housekeeping ------------------------------------------------------
 
     def prune(self, now: datetime | None = None) -> int:
         """Drop change log and idempotency rows older than the retention period."""
         cutoff = ((now or datetime.now(UTC)) - timedelta(days=RETENTION_DAYS)).isoformat(timespec="seconds")
-        self.conn.execute("BEGIN IMMEDIATE")
-        try:
+        with self._transaction():
             top = self.conn.execute("SELECT MAX(rev) FROM changes WHERE at < ?", (cutoff,)).fetchone()[0]
             removed = 0
             if top is not None:
                 removed = self.conn.execute("DELETE FROM changes WHERE rev <= ?", (top,)).rowcount
                 self._set_meta("pruned_rev", str(top))
             self.conn.execute("DELETE FROM applied_mutations WHERE at < ?", (cutoff,))
-            self.conn.execute("COMMIT")
-        except Exception:
-            self.conn.execute("ROLLBACK")
-            raise
         return removed
