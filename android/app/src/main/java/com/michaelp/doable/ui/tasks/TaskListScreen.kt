@@ -1,10 +1,5 @@
 package com.michaelp.doable.ui.tasks
 
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
-import com.michaelp.doable.net.CommandException
-import com.michaelp.doable.sync.MsList
-import com.michaelp.doable.sync.Person
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.material3.SnackbarResult
@@ -74,7 +69,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import com.michaelp.doable.data.ShoppingEntry
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,8 +83,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.michaelp.doable.DoableApp
-import com.michaelp.doable.data.Repository
 import com.michaelp.doable.data.TaskRow
 import com.michaelp.doable.ui.Format
 import com.michaelp.doable.ui.dragToReorder
@@ -99,8 +95,6 @@ import com.michaelp.doable.ui.home.listColor
 import com.michaelp.doable.ui.rememberDragReorderState
 import kotlinx.coroutines.launch
 import com.michaelp.doable.ui.theme.DoableColors
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.delay
@@ -122,32 +116,16 @@ fun TaskListScreen(
     openBin: (String) -> Unit = {},
     openList: (String) -> Unit = {},
 ) {
-    val repo = app.container.repo
-    val dao = repo.dao
-    // Moves on at midnight, so My Day empties and Planned regroups while the screen is open.
-    val today by remember { repo.todayFlow() }.collectAsState(initial = repo.today())
-    var query by rememberSaveable { mutableStateOf("") }
-
-    val list by remember(listId) { listId?.let(dao::observeList) ?: flowOf(null) }.collectAsState(initial = null)
-    val pref by remember(listId) { listId?.let(dao::observeListPref) ?: flowOf(null) }.collectAsState(initial = null)
-    val members by remember { repo.lists() }.collectAsState(initial = emptyList())
+    val vm = viewModel(key = "tasks-$kind-$listId") { TaskListViewModel(app, kind, listId, createSavedStateHandle()) }
+    val today by vm.today.collectAsStateWithLifecycle()
+    val query by vm.query.collectAsStateWithLifecycle()
+    val list by vm.list.collectAsStateWithLifecycle()
+    val pref by vm.pref.collectAsStateWithLifecycle()
+    val members by vm.lists.collectAsStateWithLifecycle()
     val shared = members.firstOrNull { it.id == listId }?.let { it.memberCount > 1 } == true
-    val myId by remember { dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
-
-    val usersJson by remember { dao.observeMeta(Repository.META_USERS) }.collectAsState(initial = null)
-    val peopleNames = remember(usersJson) { Person.parse(usersJson).associate { it.id to it.name } }
-
-    val tasksFlow: Flow<List<TaskRow>> = remember(kind, listId, query, myId, today) {
-        when (kind) {
-            ListKind.MY_DAY -> dao.observeMyDay(today)
-            ListKind.ASSIGNED -> myId?.let { dao.observeAssigned(it, today) } ?: flowOf(emptyList())
-            ListKind.IMPORTANT -> dao.observeImportant(today)
-            ListKind.PLANNED -> dao.observePlanned(today)
-            ListKind.LIST -> dao.observeListTasks(listId ?: "", today)
-            ListKind.SEARCH -> if (query.isBlank()) flowOf(emptyList()) else dao.search("%" + query.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%", today)
-        }
-    }
-    val allTasks by tasksFlow.collectAsState(initial = emptyList())
+    val myId by vm.myId.collectAsStateWithLifecycle()
+    val peopleNames by vm.people.collectAsStateWithLifecycle()
+    val allTasks by vm.tasks.collectAsStateWithLifecycle()
     val sort = if (kind == ListKind.LIST) pref?.sort else null
     // Search inside this list: the bar's search button filters what is shown, in place.
     var finding by rememberSaveable(kind, listId) { mutableStateOf(false) }
@@ -184,18 +162,8 @@ fun TaskListScreen(
     val isOwner = list?.ownerId == myId
     val snackbar = remember { SnackbarHostState() }
     // Pull down from the top: catch up now, and sync this list with To Do if it is synced there.
-    var refreshing by remember { mutableStateOf(false) }
-    fun refresh() {
-        if (refreshing) return
-        refreshing = true
-        scope.launch {
-            val message = withContext(Dispatchers.IO) {
-                app.container.sync.refreshList(if (kind == ListKind.LIST) listId else null)
-            }
-            refreshing = false
-            message?.let { snackbar.showSnackbar(it) }
-        }
-    }
+    val refreshing by vm.refreshing.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
     val listState = rememberLazyListState()
     val drag = rememberDragReorderState(listState)
     var dragOrder by remember { mutableStateOf<List<String>?>(null) }
@@ -214,37 +182,13 @@ fun TaskListScreen(
         if (order == tasks.filter { !it.done }.map { it.id }) {
             dragOrder = null
         } else {
-            app.launchIo { repo.moveTaskTo(order.mapNotNull { id -> byId[id]?.let { id to it.position } }, key as String) }
+            vm.moveTaskTo(order.mapNotNull { id -> byId[id]?.let { id to it.position } }, key as String)
         }
     }
     // Whether this list syncs with Microsoft To Do (known only when linked and connected).
-    var msList by remember(listId) { mutableStateOf<MsList?>(null) }
+    val msList by vm.msList.collectAsStateWithLifecycle()
     var confirmStopSync by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(listId, isOwner) {
-        if (kind == ListKind.LIST && listId != null && isOwner) {
-            msList = withContext(Dispatchers.IO) {
-                runCatching { app.container.sync.msListStatus(listId) }.getOrNull()
-            }
-        }
-    }
-    fun setListSync(enabled: Boolean) {
-        val l = msList ?: return
-        msList = l.copy(synced = enabled)
-        scope.launch {
-            val outcome = withContext(Dispatchers.IO) { runCatching { app.container.sync.setMsListSync(l.listId, null, enabled) } }
-            val ok = outcome.isSuccess
-            snackbar.showSnackbar(
-                when {
-                    (outcome.exceptionOrNull() as? CommandException)?.code == "busy" -> "Wait for the last list change to finish."
-                    !ok -> "Connect to Home Assistant and try again."
-                    enabled -> "This list now syncs with Microsoft To Do."
-                    else -> "This list no longer syncs with Microsoft To Do. Both apps keep it."
-                },
-            )
-            if (!ok) msList = l
-        }
-    }
 
     // Selection: hold a task (without dragging it) to start, then tap tasks to add or remove them.
     var selected by rememberSaveable { mutableStateOf(setOf<String>()) }
@@ -264,11 +208,11 @@ fun TaskListScreen(
     }
 
     // Changes the server kept instead of ours.
-    val notice by remember { dao.observeNotice() }.collectAsState(initial = null)
+    val notice by vm.notice.collectAsStateWithLifecycle()
     LaunchedEffect(notice?.id) {
         val n = notice ?: return@LaunchedEffect
         snackbar.showSnackbar(n.text)
-        dao.dismissNotice(n.id)
+        vm.dismissNotice(n.id)
     }
 
     // A deleted list (by its owner, elsewhere) closes.
@@ -287,18 +231,18 @@ fun TaskListScreen(
                     onImportant = {
                         val ids = selectedTasks.map { it.id }
                         selected = emptySet()
-                        app.launchIo { repo.setImportant(ids, true) }
+                        vm.markImportant(ids)
                     },
                     onMove = { pickTarget = "move" },
                     onCopy = { pickTarget = "copy" },
                     onDelete = {
                         val ids = selectedTasks.map { it.id }
                         selected = emptySet()
-                        app.launchIo { repo.deleteTasks(ids) }
+                        vm.deleteTasks(ids)
                         scope.launch {
                             val text = if (ids.size == 1) "Task deleted" else "${ids.size} tasks deleted"
                             if (snackbar.showSnackbar(text, actionLabel = "Undo") == SnackbarResult.ActionPerformed) {
-                                app.launchIo { repo.restoreTasks(ids) }
+                                vm.restoreTasks(ids)
                             }
                         }
                     },
@@ -331,7 +275,7 @@ fun TaskListScreen(
                     } else if (kind == ListKind.SEARCH) {
                         TextField(
                             value = query,
-                            onValueChange = { query = it },
+                            onValueChange = vm::setQuery,
                             placeholder = { Text("Search titles, notes and steps") },
                             singleLine = true,
                             colors = TextFieldDefaults.colors(
@@ -364,7 +308,7 @@ fun TaskListScreen(
                                 MenuItem("Sort by") { menu = false; pickSort = true }
                                 MenuItem("Reorder tasks") {
                                     menu = false
-                                    app.launchIo { repo.setSort(listId!!, null) }
+                                    vm.setSort(null)
                                     scope.launch { snackbar.showSnackbar("Hold a task and drag it to move it.") }
                                 }
                                 MenuItem("Send a copy") { menu = false; sendCopy(context, title, tasks) }
@@ -372,8 +316,7 @@ fun TaskListScreen(
                                 if (!isInbox) {
                                     MenuItem("Duplicate list") {
                                         menu = false
-                                        val source = listId!!
-                                        scope.launch { app.io { repo.duplicateList(source) }?.let(openList) }
+                                        vm.duplicateList(openList)
                                     }
                                     if (isOwner) {
                                         DropdownMenuItem(
@@ -397,21 +340,8 @@ fun TaskListScreen(
             if (kind != ListKind.SEARCH) AddTaskBar(
                 tint,
                 shopping = shopping,
-                suggest = { prefix -> repo.shoppingSuggestions(prefix) },
-            ) { text, quantity ->
-                app.launchIo {
-                    val target = listId ?: repo.dao.inbox()?.id ?: return@launchIo
-                    val (name, qty) = if (shopping && quantity == null) ShoppingEntry.parse(text) else text to quantity
-                    repo.addTask(
-                        listId = target,
-                        title = name,
-                        important = kind == ListKind.IMPORTANT,
-                        due = if (kind == ListKind.PLANNED) today else null,
-                        myDay = kind == ListKind.MY_DAY,
-                        quantity = qty,
-                    )
-                }
-            }
+                suggest = vm::shoppingSuggestions,
+            ) { text, quantity -> vm.addTask(text, quantity, shopping) }
         },
     ) { padding ->
         val savedOpen = tasks.filter { !it.done }
@@ -421,7 +351,7 @@ fun TaskListScreen(
         LaunchedEffect(savedOpen.map { it.id to it.position }) { if (drag.draggingKey == null) dragOrder = null }
         PullToRefreshBox(
             isRefreshing = refreshing,
-            onRefresh = ::refresh,
+            onRefresh = vm::refresh,
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
         LazyColumn(
@@ -440,7 +370,7 @@ fun TaskListScreen(
                             color = if (listTint != null) Color.White else Color.Unspecified,
                         )
                         sortLabel(sort)?.let { label ->
-                            TextButton(onClick = { app.launchIo { repo.setSort(listId!!, null) } }) {
+                            TextButton(onClick = { vm.setSort(null) }) {
                                 Text("Sorted by $label  ✕", color = onTint)
                             }
                         }
@@ -459,14 +389,14 @@ fun TaskListScreen(
                 plannedGroups(open, LocalDate.parse(today)).forEach { (label, rows) ->
                     item(key = "h-$label") { SectionHeader(label) }
                     items(rows, key = { it.id }) {
-                        TaskCard(app, it, showList, openTask, selected = it.id in selected, selecting = selecting, onSelect = ::toggle)
+                        TaskCard(vm, it, showList, openTask, selected = it.id in selected, selecting = selecting, onSelect = ::toggle)
                     }
                 }
             } else {
                 val canDrag = kind == ListKind.LIST && sort == null && !finding
                 items(open, key = { it.id }) { task ->
                     TaskCard(
-                        app, task, showList, openTask, Modifier.dragToReorder(drag, task.id, enabled = canDrag),
+                        vm, task, showList, openTask, Modifier.dragToReorder(drag, task.id, enabled = canDrag),
                         selected = task.id in selected, selecting = selecting, onSelect = ::toggle, holdSelects = !canDrag,
                         shopping = shopping,
                     )
@@ -482,7 +412,7 @@ fun TaskListScreen(
                         }
                     }
                     if (completedOpen || (finding && find.isNotBlank())) items(done, key = { it.id }) {
-                        TaskCard(app, it, showList, openTask, selected = it.id in selected, selecting = selecting, onSelect = ::toggle, shopping = shopping)
+                        TaskCard(vm, it, showList, openTask, selected = it.id in selected, selecting = selecting, onSelect = ::toggle, shopping = shopping)
                     }
                 }
             }
@@ -501,7 +431,7 @@ fun TaskListScreen(
             onDismiss = { rename = false },
         ) { name, icon, color, _ ->
             rename = false
-            app.launchIo { repo.updateList(listId!!, name, icon, color) }
+            vm.updateList(name, icon, color)
         }
     }
     if (pickSort) {
@@ -516,7 +446,7 @@ fun TaskListScreen(
                             fontWeight = if (key == sort) FontWeight.Bold else null,
                             modifier = Modifier.fillMaxWidth().clickable {
                                 pickSort = false
-                                app.launchIo { repo.setSort(listId!!, key) }
+                                vm.setSort(key)
                             }.padding(vertical = 12.dp),
                         )
                     }
@@ -533,12 +463,7 @@ fun TaskListScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmLeave = false
-                    scope.launch {
-                        val ok = runCatching {
-                            withContext(Dispatchers.IO) { app.container.sync.leave(listId!!) }
-                        }.isSuccess
-                        if (ok) back() else snackbar.showSnackbar("Connect to Home Assistant to leave this list.")
-                    }
+                    vm.leave(back)
                 }) { Text("Leave") }
             },
             dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text("Cancel") } },
@@ -557,7 +482,7 @@ fun TaskListScreen(
                             Modifier.fillMaxWidth().clickable {
                                 pickTarget = null
                                 selected = emptySet()
-                                app.launchIo { if (action == "move") repo.moveTasks(ids, l.id) else repo.copyTasks(ids, l.id) }
+                                vm.moveOrCopy(ids, l.id, move = action == "move")
                                 scope.launch {
                                     snackbar.showSnackbar("${if (action == "move") "Moved" else "Copied"} to ${l.name}")
                                 }
@@ -583,10 +508,10 @@ fun TaskListScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             listOf("tasks" to "Tasks", "shopping" to "Shopping").forEach { (key, label) ->
                                 Row(
-                                    Modifier.clickable { app.launchIo { repo.setListKind(l.id, key) } }.padding(end = 12.dp),
+                                    Modifier.clickable { vm.setListKind(l.id, key) }.padding(end = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    RadioButton(selected = l.kind == key, onClick = { app.launchIo { repo.setListKind(l.id, key) } })
+                                    RadioButton(selected = l.kind == key, onClick = { vm.setListKind(l.id, key) })
                                     Text(label)
                                 }
                             }
@@ -597,13 +522,13 @@ fun TaskListScreen(
                             "Sync with Microsoft To Do",
                             if (m.synced) "Switch off to keep this list in Do-able only." else "Switch on to keep it in step with To Do.",
                             m.synced,
-                        ) { on -> if (on) setListSync(true) else confirmStopSync = true }
+                        ) { on -> if (on) vm.setListSync(true) else confirmStopSync = true }
                     }
                     SettingSwitch(
                         "Remove duplicate completed items",
                         "Keeps only the latest completed item of each name. Items still to do are never touched.",
                         l.dedupDone,
-                    ) { on -> app.launchIo { repo.setListDedup(l.id, on) } }
+                    ) { on -> vm.setListDedup(l.id, on) }
                 }
             },
             confirmButton = { TextButton(onClick = { settingsOpen = false }) { Text("Done") } },
@@ -620,7 +545,7 @@ fun TaskListScreen(
                         "Nothing is deleted; changes just stop going between them.",
                 )
             },
-            confirmButton = { TextButton(onClick = { confirmStopSync = false; setListSync(false) }) { Text("Stop syncing") } },
+            confirmButton = { TextButton(onClick = { confirmStopSync = false; vm.setListSync(false) }) { Text("Stop syncing") } },
             dismissButton = { TextButton(onClick = { confirmStopSync = false }) { Text("Cancel") } },
         )
     }
@@ -633,7 +558,7 @@ fun TaskListScreen(
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
-                    app.launchIo { repo.deleteList(listId!!) }
+                    vm.deleteList()
                 }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
@@ -736,7 +661,7 @@ fun CheckCircle(done: Boolean, onToggle: () -> Unit) {
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun TaskCard(
-    app: DoableApp,
+    vm: TaskListViewModel,
     task: TaskRow,
     showList: Boolean,
     openTask: (String) -> Unit,
@@ -749,7 +674,6 @@ private fun TaskCard(
     /** A shopping item: its quantity instead of dates and steps. */
     shopping: Boolean = false,
 ) {
-    val repo = app.container.repo
     Surface(
         shape = RoundedCornerShape(12.dp),
         tonalElevation = 1.dp,
@@ -764,7 +688,7 @@ private fun TaskCard(
             ).padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CheckCircle(task.done) { app.launchIo { repo.setCompleted(task.id, !task.done) } }
+            CheckCircle(task.done) { vm.setCompleted(task) }
             Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                 Text(
                     task.title,
@@ -793,8 +717,8 @@ private fun TaskCard(
                     }
                 }
             }
-            if (shopping) QuantityTag(app, task)
-            IconButton(onClick = { app.launchIo { repo.setImportant(task.id, !task.important) } }) {
+            if (shopping) QuantityTag(vm, task)
+            IconButton(onClick = { vm.toggleImportant(task) }) {
                 if (task.important) Icon(Icons.Filled.Star, "Remove importance", tint = DoableColors.Star)
                 else Icon(Icons.Outlined.StarOutline, "Mark as important", tint = DoableColors.Muted)
             }
@@ -804,16 +728,15 @@ private fun TaskCard(
 
 /** A shopping item's quantity; a whole number gets − and +. */
 @Composable
-private fun QuantityTag(app: DoableApp, task: TaskRow) {
-    val repo = app.container.repo
+private fun QuantityTag(vm: TaskListViewModel, task: TaskRow) {
     val count = ShoppingEntry.count(task.quantity)
     if (count != null && !task.done) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, ShoppingEntry.step(task.quantity, -1)) } }) {
+            IconButton(onClick = { vm.setQuantity(task.id, ShoppingEntry.step(task.quantity, -1)) }) {
                 Icon(Icons.Filled.Remove, "One fewer", tint = DoableColors.Muted)
             }
             Text(task.quantity ?: "$count", fontWeight = FontWeight.SemiBold)
-            IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, ShoppingEntry.step(task.quantity, 1)) } }) {
+            IconButton(onClick = { vm.setQuantity(task.id, ShoppingEntry.step(task.quantity, 1)) }) {
                 Icon(Icons.Filled.Add, "One more", tint = DoableColors.Muted)
             }
         }
@@ -822,7 +745,7 @@ private fun QuantityTag(app: DoableApp, task: TaskRow) {
             Text(task.quantity, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
         }
     } else if (!task.done) {
-        IconButton(onClick = { app.launchIo { repo.setQuantity(task.id, "2") } }) {
+        IconButton(onClick = { vm.setQuantity(task.id, "2") }) {
             Icon(Icons.Filled.Add, "Add a quantity", tint = DoableColors.Muted)
         }
     }
