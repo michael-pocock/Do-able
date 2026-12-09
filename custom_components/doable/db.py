@@ -667,7 +667,9 @@ class Database(MsTables):
         for key, table in (("reminders", "reminders"), ("my_day", "my_day")):
             ids = touched[key]
             if ids:
-                add(key, [r for r in self._user_rows(table, user_id, False) if r["task_id"] in ids])
+                # Only rows of tasks the user may still see: never ids from lists they have left.
+                seen = {t["id"] for t in self._rows_in("tasks", "id", ids, False) if t["list_id"] in active}
+                add(key, [r for r in self._user_rows(table, user_id, False) if r["task_id"] in seen])
         if touched["list_prefs"]:
             add(
                 "list_prefs",
@@ -876,6 +878,13 @@ class Database(MsTables):
                 return {"status": "conflict", "reason": "deleted", "current": current}
             if current["inbox_of"] and values.get("kind", "tasks") != "tasks":
                 raise OpError("inbox", "the Tasks list is always a task list")
+            # Only the owner decides whether every HA user can see the list as a todo entity.
+            if (
+                "expose_entity" in values
+                and current["owner_id"] != user_id
+                and bool(values["expose_entity"]) != current["expose_entity"]
+            ):
+                raise OpError("not_owner", "only the owner can change the HA to-do entity")
             apply, conflicts = self._merge(current, values, base)
             rev = current["rev"]
             if apply:
@@ -1092,6 +1101,8 @@ class Database(MsTables):
         for rem in self.conn.execute(
             "SELECT * FROM reminders WHERE task_id = ? AND deleted = 0", (task["id"],)
         ).fetchall():
+            if not self.access.is_member(rem["user_id"], task["list_id"]):
+                continue  # someone who has left the list gets nothing of the next occurrence
             at = datetime.fromisoformat(rem["remind_at"])
             new_at = (
                 recurrence.shift(at, shift_days)

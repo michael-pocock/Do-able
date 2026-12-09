@@ -148,6 +148,9 @@ class GraphClient:
     async def request(self, method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         if not url.startswith("https://"):
             url = GRAPH + url
+        elif not url.startswith(GRAPH + "/"):
+            # nextLink and deltaLink come from Graph: never send the person's token anywhere else.
+            raise GraphError(0, "unexpected_link", "a link outside Microsoft Graph")
         for attempt in range(4):
             async with self._session.request(
                 method, url, json=body, headers=self._headers, timeout=aiohttp.ClientTimeout(total=60)

@@ -333,6 +333,36 @@ def test_member_cannot_share_or_delete(db):
     assert run(db, BEN, op("list", "delete", list_id))["error"] == "not_owner"
 
 
+def test_member_cannot_change_ha_entity(db):
+    """Only the owner turns the HA to-do entity on or off (cross-user check for list updates)."""
+    list_id = make_list(db)
+    db.share(ANNA, list_id, [BEN], expose_entity=False)
+    res = run(db, BEN, op("list", "update", list_id, {"expose_entity": True}))
+    assert res["status"] == "error" and res["error"] == "not_owner"
+    assert db.get_list(list_id)["expose_entity"] is False
+    # Sending the current value along with other fields is still fine.
+    res = run(db, BEN, op("list", "update", list_id, {"name": "Shop", "expose_entity": False}))
+    assert res["status"] == "applied"
+    assert run(db, ANNA, op("list", "update", list_id, {"expose_entity": True}))["status"] == "applied"
+    assert db.get_list(list_id)["expose_entity"] is True
+
+
+def test_former_member_gets_nothing_of_next_occurrence(db):
+    list_id = make_list(db)
+    db.share(ANNA, list_id, [BEN])
+    task_id = make_task(db, list_id, due="2026-12-07", recurrence="FREQ=DAILY")
+    run(db, BEN, op("reminder", "create", task_id, {"remind_at": "2026-12-07T08:00:00+00:00"}))
+    db.leave(BEN, list_id)
+    since = db.rev
+    done = run(db, ANNA, op("task", "update", task_id, {"completed_at": "2026-12-07T09:00:00+00:00"}))
+    next_id = done["next_task_id"]
+    assert db.conn.execute("SELECT 1 FROM reminders WHERE task_id = ?", (next_id,)).fetchone() is None
+    # Ben clears his old reminder: the change must not send him rows of tasks he can't see.
+    run(db, BEN, op("reminder", "delete", task_id))
+    out = db.changes_for(BEN, since)
+    assert out["reminders"] == [] and out["tasks"] == []
+
+
 def test_stranger_cannot_share(db):
     list_id = make_list(db)
     try:

@@ -1164,3 +1164,16 @@ def test_retry_after_header():
     assert msgraph._retry_after("Wed, 21 Oct 2015 07:28:00 GMT") == 1  # in the past: the shortest wait
     assert msgraph._retry_after("soon") == 5
     assert msgraph._retry_after("600") == 60
+
+
+async def test_graph_token_only_sent_to_graph():
+    """A nextLink or deltaLink pointing elsewhere is refused before any request is made."""
+
+    class NoSession:
+        def request(self, *args, **kwargs):
+            raise AssertionError("no request may be made")
+
+    client = msgraph.GraphClient(NoSession(), "secret-token", "UTC")
+    for url in ("https://evil.example/v1.0/me", "https://graph.microsoft.com.evil.example/x"):
+        with pytest.raises(msgraph.GraphError):
+            await client.request("GET", url)
