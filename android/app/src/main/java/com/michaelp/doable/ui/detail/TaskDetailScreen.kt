@@ -1,5 +1,10 @@
 package com.michaelp.doable.ui.detail
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,7 +70,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import com.michaelp.doable.DoableApp
+import com.michaelp.doable.reminders.ReminderScheduler
 import com.michaelp.doable.data.StepEntity
 import com.michaelp.doable.ui.Format
 import com.michaelp.doable.ui.Repeat
@@ -230,10 +238,23 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
             app.launchIo { repo.setDue(t.id, date) }
         }
     }
+    val context = LocalContext.current
+    // A reminder rings as a notification at its time: ask for both the first time one is set,
+    // the exact-alarm setting straight after the notification prompt is answered.
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) ReminderScheduler.askForExactAlarms(context)
+    }
     if (pickReminder) {
         ReminderDialog(onDismiss = { pickReminder = false }) { at ->
             pickReminder = false
             app.launchIo { repo.setReminder(t.id, at) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                ReminderScheduler.askForExactAlarms(context)
+            }
         }
     }
     if (confirmDelete) {

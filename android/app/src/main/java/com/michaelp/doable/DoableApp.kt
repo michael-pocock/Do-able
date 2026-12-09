@@ -9,6 +9,8 @@ import com.michaelp.doable.auth.AuthRepository
 import com.michaelp.doable.data.AppDatabase
 import com.michaelp.doable.data.Repository
 import com.michaelp.doable.net.HaSocket
+import com.michaelp.doable.reminders.ReminderReceiver
+import com.michaelp.doable.reminders.ReminderScheduler
 import com.michaelp.doable.sync.SyncEngine
 import com.michaelp.doable.sync.SyncWorker
 import com.michaelp.doable.update.AppUpdater
@@ -34,6 +36,7 @@ class AppContainer(app: Application) {
     val socket = HaSocket(http, auth)
     val sync = SyncEngine(db, auth, socket)
     val updater = AppUpdater(app, http)
+    val reminders = ReminderScheduler(app)
     val repo = Repository(db) {
         sync.outboxChanged()
         SyncWorker.syncSoon(app)
@@ -44,6 +47,7 @@ class AppContainer(app: Application) {
         sync.stopLive()
         auth.signOut()
         SyncWorker.cancelAll(app)
+        reminders.cancelAll()
         db.clearAllTables()
     }
 }
@@ -57,6 +61,8 @@ class DoableApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        ReminderReceiver.createChannel(this)
+        watchReminders()
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 startLive()
@@ -78,6 +84,13 @@ class DoableApp : Application() {
         scope.launch {
             container.repo.resendHomeLayoutOnce()
             container.sync.startLive(scope)
+        }
+    }
+
+    /** Keeps the phone's alarms in step with my reminders while the app's process runs. */
+    private fun watchReminders() {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            container.db.dao().observeReminderAlarms().collect { container.reminders.sync(it) }
         }
     }
 
