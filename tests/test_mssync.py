@@ -295,7 +295,7 @@ async def test_rounds_settle_and_changes_flow(hass, graph):
 
 async def test_steps_and_reminders(hass, graph):
     user = (await hass.auth.async_create_user("Anna")).id
-    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    graph.add_list("Tasks", wellknown="defaultList")
     inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
     task_id, step_id = new_id(), new_id()
     await write(hass, user, op("create", "task", task_id, {"list_id": inbox, "title": "Pack"}),
@@ -381,10 +381,10 @@ def test_repeat_patterns_round_trip():
         ("FREQ=YEARLY", "2026-12-24"),
     ]:
         pattern = msgraph.pattern_from_rrule(rule, due)
-        assert msgraph.rrule_from_pattern(pattern, due) == rule
+        assert msgraph.rrule_from_pattern(pattern) == rule
     assert msgraph.pattern_from_rrule("FREQ=MONTHLY;BYDAY=1MO", "2026-12-07") is KEEP
     assert msgraph.pattern_from_rrule("FREQ=DAILY", None) is KEEP
-    assert msgraph.rrule_from_pattern({"pattern": {"type": "relativeMonthly"}}, None) is KEEP
+    assert msgraph.rrule_from_pattern({"pattern": {"type": "relativeMonthly"}}) is KEEP
     assert msgraph.norm_rule("RRULE:freq=weekly;byday=mo;interval=1") == "FREQ=WEEKLY;BYDAY=MO"
     fields = msgraph.task_from_remote(
         {"title": " Tea ", "dueDateTime": {"dateTime": "2026-12-08T23:00:00.0000000", "timeZone": "UTC"},
