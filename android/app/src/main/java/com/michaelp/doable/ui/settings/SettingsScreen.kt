@@ -24,79 +24,30 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.michaelp.doable.DoableApp
-import com.michaelp.doable.data.Repository
-import com.michaelp.doable.net.HaSocket
-import com.michaelp.doable.sync.DefaultSharing
-import com.michaelp.doable.sync.Person
 import com.michaelp.doable.ui.theme.DoableColors
 import com.michaelp.doable.update.AppUpdater
 import androidx.compose.material3.TextButton
-import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 /** Settings: Microsoft To Do sync, and who new lists are shared with. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) {
-    val sync = app.container.sync
-    val scope = rememberCoroutineScope()
-    val connection by app.container.socket.status.collectAsState()
-    val online = connection == HaSocket.Status.Connected
-    val cached by remember { app.container.repo.dao.observeMeta(Repository.META_USERS) }.collectAsState(initial = null)
-    val myId by remember { app.container.repo.dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
-    val people = Person.parse(cached).filter { it.id != myId }
-    var sharing by remember { mutableStateOf<DefaultSharing?>(null) }
-    // Shared-activity notifications through the HA Companion app; both on unless switched off.
-    var notifyAssigned by remember { mutableStateOf<Boolean?>(null) }
-    var notifyCompleted by remember { mutableStateOf<Boolean?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(online) {
-        if (!online) return@LaunchedEffect
-        runCatching { sync.users() }
-        runCatching { sync.settings() }
-            .onSuccess { s ->
-                sharing = DefaultSharing.parse(s)
-                notifyAssigned = s.flag(NOTIFY_ASSIGNED)
-                notifyCompleted = s.flag(NOTIFY_COMPLETED)
-                error = null
-            }
-            .onFailure { error = "Couldn't load your settings." }
-    }
-
-    fun saveFlag(key: String, value: Boolean, set: (Boolean?) -> Unit, before: Boolean?) {
-        set(value)
-        scope.launch {
-            runCatching { sync.setSettings(mapOf(key to JsonPrimitive(value))) }
-                .onSuccess { error = null }
-                .onFailure { set(before); error = "Couldn't save. Connect to Home Assistant and try again." }
-        }
-    }
-
-    fun save(next: DefaultSharing) {
-        val before = sharing
-        sharing = next
-        scope.launch {
-            runCatching { sync.setDefaultSharing(next) }
-                .onSuccess { error = null }
-                .onFailure { sharing = before; error = "Couldn't save. Connect to Home Assistant and try again." }
-        }
-    }
+    val vm = viewModel { SettingsViewModel(app) }
+    val online by vm.online.collectAsStateWithLifecycle()
+    val people by vm.people.collectAsStateWithLifecycle()
+    val state by vm.state.collectAsStateWithLifecycle()
+    val sharing = state.sharing
+    val notifyAssigned = state.notifyAssigned
+    val notifyCompleted = state.notifyCompleted
+    val error = state.error
 
     Scaffold(
         topBar = {
@@ -122,10 +73,11 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
             }
             item { SectionTitle("App") }
             item {
-                val updater = app.container.updater
-                val updateState by updater.state.collectAsState()
-                var checking by remember { mutableStateOf(false) }
-                var outcome by remember { mutableStateOf<String?>(null) }
+                val updater = vm.updater
+                val updateState by updater.state.collectAsStateWithLifecycle()
+                val check by vm.update.collectAsStateWithLifecycle()
+                val checking = check.checking
+                val outcome = check.outcome
                 val available = updateState as? AppUpdater.State.Available
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 20.dp, end = 12.dp),
@@ -144,20 +96,9 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
                         )
                     }
                     if (available != null) {
-                        TextButton(onClick = { app.launchIo { updater.install(available.release) } }) { Text("Update") }
+                        TextButton(onClick = { vm.install(available.release) }) { Text("Update") }
                     } else {
-                        TextButton(enabled = !checking, onClick = {
-                            checking = true
-                            scope.launch {
-                                outcome = when (updater.check(force = true)) {
-                                    AppUpdater.Outcome.UP_TO_DATE -> "You have the latest version"
-                                    AppUpdater.Outcome.AVAILABLE -> null
-                                    AppUpdater.Outcome.FAILED -> "Couldn't check. Try again when you're online"
-                                    AppUpdater.Outcome.NOT_UPDATABLE -> "Test builds don't update themselves"
-                                }
-                                checking = false
-                            }
-                        }) { Text("Check for updates") }
+                        TextButton(enabled = !checking, onClick = vm::checkForUpdate) { Text("Check for updates") }
                     }
                 }
                 HorizontalDivider()
@@ -168,14 +109,14 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
                     "When a task is assigned to me",
                     "Sent to the Home Assistant app on your phone.",
                     notifyAssigned, online,
-                ) { saveFlag(NOTIFY_ASSIGNED, it, { v -> notifyAssigned = v }, notifyAssigned) }
+                ) { vm.setNotifyAssigned(it) }
             }
             item {
                 SwitchRow(
                     "When someone completes a task in a shared list",
                     "Tasks ticked off close together come as one notification.",
                     notifyCompleted, online,
-                ) { saveFlag(NOTIFY_COMPLETED, it, { v -> notifyCompleted = v }, notifyCompleted) }
+                ) { vm.setNotifyCompleted(it) }
                 HorizontalDivider(Modifier.padding(top = 8.dp))
             }
             item {
@@ -200,7 +141,7 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
                 item {
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                            .clickable(enabled = online) { save(current.copy(enabled = !current.enabled)) }
+                            .clickable(enabled = online) { vm.saveSharing(current.copy(enabled = !current.enabled)) }
                             .padding(horizontal = 20.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -213,7 +154,7 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
                                 color = DoableColors.Muted,
                             )
                         }
-                        Switch(checked = current.enabled, onCheckedChange = { save(current.copy(enabled = it)) }, enabled = online)
+                        Switch(checked = current.enabled, onCheckedChange = { vm.saveSharing(current.copy(enabled = it)) }, enabled = online)
                     }
                 }
                 if (people.isEmpty()) {
@@ -223,7 +164,7 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
                 }
                 items(people, key = { it.id }) { person ->
                     val checked = person.id in current.userIds
-                    fun toggle() = save(current.copy(userIds = if (checked) current.userIds - person.id else current.userIds + person.id))
+                    fun toggle() = vm.saveSharing(current.copy(userIds = if (checked) current.userIds - person.id else current.userIds + person.id))
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 52.dp)
                             .clickable(enabled = online && current.enabled) { toggle() }
@@ -244,13 +185,6 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
         }
     }
 }
-
-private const val NOTIFY_ASSIGNED = "notify_assigned"
-private const val NOTIFY_COMPLETED = "notify_completed"
-
-/** A yes/no setting that is on unless it was switched off. */
-private fun JsonObject.flag(key: String): Boolean =
-    runCatching { this[key]?.jsonPrimitive?.booleanOrNull }.getOrNull() ?: true
 
 @Composable
 private fun SectionTitle(text: String) {
