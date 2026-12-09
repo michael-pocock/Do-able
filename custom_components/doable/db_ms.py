@@ -5,6 +5,8 @@ None of this is sent to phones and none of it is in the changes log.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 import json
 from typing import Any
@@ -81,15 +83,16 @@ class MsTables:
 
     conn: Any
 
-    def _tx(self, work) -> Any:
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """One write transaction: committed when the block ends, rolled back if it raises."""
         self.conn.execute("BEGIN IMMEDIATE")
         try:
-            result = work()
-            self.conn.execute("COMMIT")
-        except Exception:
+            yield
+        except BaseException:
             self.conn.execute("ROLLBACK")
             raise
-        return result
+        self.conn.execute("COMMIT")
 
     # -- accounts ------------------------------------------------------------
 
@@ -127,13 +130,10 @@ class MsTables:
 
     def ms_unlink(self, user_id: str) -> None:
         """Forget the account, its token and every pairing. Lists and tasks stay on both sides."""
-
-        def work() -> None:
+        with self._transaction():
             # Which lists sync (ms_choices) is kept for when the person links again.
             for table in ("ms_steps", "ms_tasks", "ms_lists", "ms_remote_lists", "ms_accounts"):
                 self.conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
-
-        self._tx(work)
 
     # -- lists ----------------------------------------------------------------
 
@@ -163,8 +163,7 @@ class MsTables:
 
     def ms_set_choices(self, user_id: str, choices: list[tuple[str, str, bool | None]]) -> None:
         """Set (side, id, enabled) choices; None forgets one."""
-
-        def work() -> None:
+        with self._transaction():
             for side, obj_id, enabled in choices:
                 if enabled is None:
                     self.conn.execute(
@@ -177,10 +176,8 @@ class MsTables:
                         (user_id, side, obj_id, int(enabled)),
                     )
 
-        self._tx(work)
-
     def ms_save_remote_lists(self, user_id: str, lists: list[dict[str, Any]]) -> None:
-        def work() -> None:
+        with self._transaction():
             self.conn.execute("DELETE FROM ms_remote_lists WHERE user_id = ?", (user_id,))
             for r in lists:
                 self.conn.execute(
@@ -188,14 +185,12 @@ class MsTables:
                     (user_id, r["id"], r.get("displayName") or "", r.get("wellknownListName")),
                 )
 
-        self._tx(work)
-
     def ms_remote_lists(self, user_id: str) -> list[dict[str, Any]]:
         rows = self.conn.execute("SELECT * FROM ms_remote_lists WHERE user_id = ? ORDER BY name", (user_id,))
         return [dict(r) for r in rows]
 
     def ms_drop_list_map(self, user_id: str, list_id: str) -> None:
-        def work() -> None:
+        with self._transaction():
             self.conn.execute(
                 "DELETE FROM ms_steps WHERE user_id = ? AND task_id IN"
                 " (SELECT task_id FROM ms_tasks WHERE user_id = ? AND list_id = ?)",
@@ -203,8 +198,6 @@ class MsTables:
             )
             self.conn.execute("DELETE FROM ms_tasks WHERE user_id = ? AND list_id = ?", (user_id, list_id))
             self.conn.execute("DELETE FROM ms_lists WHERE user_id = ? AND list_id = ?", (user_id, list_id))
-
-        self._tx(work)
 
     # -- tasks ----------------------------------------------------------------
 
@@ -240,18 +233,6 @@ class MsTables:
                 step_maps[r["step_id"]] = dict(r) | {"snapshot": json.loads(r["snapshot"])}
         return {"tasks": tasks, "steps": steps, "maps": maps, "step_maps": step_maps}
 
-    def ms_sync_revs(self, user_id: str, task_ids: list[str]) -> dict[str, int]:
-        out: dict[str, int] = {}
-        for start in range(0, len(task_ids), 500):
-            chunk = task_ids[start : start + 500]
-            marks = ",".join("?" * len(chunk))
-            rows = self.conn.execute(
-                f"SELECT t.id, {SYNC_REV.replace(':user', '?')} AS sync_rev FROM tasks t WHERE t.id IN ({marks})",
-                [user_id, *chunk],
-            )
-            out.update({r["id"]: r["sync_rev"] for r in rows})
-        return out
-
     def ms_save_pairs(
         self,
         user_id: str,
@@ -261,8 +242,7 @@ class MsTables:
         drop_steps: list[str],
     ) -> None:
         """Store the pairings and agreed values of one round, in one transaction."""
-
-        def work() -> None:
+        with self._transaction():
             for task_id in drop_tasks:
                 self.conn.execute("DELETE FROM ms_steps WHERE user_id = ? AND task_id = ?", (user_id, task_id))
                 self.conn.execute("DELETE FROM ms_tasks WHERE user_id = ? AND task_id = ?", (user_id, task_id))
@@ -285,5 +265,3 @@ class MsTables:
                     " remote_id = excluded.remote_id, snapshot = excluded.snapshot",
                     (user_id, s["step_id"], s["task_id"], s["remote_id"], json.dumps(s["snapshot"])),
                 )
-
-        self._tx(work)
