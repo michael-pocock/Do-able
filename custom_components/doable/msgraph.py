@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from email.utils import parsedate_to_datetime
 import json
 import logging
@@ -129,14 +129,14 @@ def _retry_after(value: str | None) -> float:
         seconds = float(value)
     except ValueError:
         try:
-            seconds = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
+            seconds = (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
         except (TypeError, ValueError):
             return 5.0
     return min(max(seconds, 1.0), 60.0)
 
 
 class GraphClient:
-    """Calls Graph as one person. Retries once after throttling."""
+    """Calls Graph as one person. Retries up to three times after throttling or a busy server."""
 
     def __init__(self, session: aiohttp.ClientSession, access_token: str, time_zone: str) -> None:
         self._session = session
@@ -248,14 +248,14 @@ def _parse_dtz(value: dict[str, Any] | None, tz: ZoneInfo) -> datetime | None:
     naive = datetime.fromisoformat(raw)
     name = value.get("timeZone") or "UTC"
     try:
-        zone = ZoneInfo(name) if name not in ("UTC", "tzone://Microsoft/Utc") else timezone.utc
+        zone = ZoneInfo(name) if name not in ("UTC", "tzone://Microsoft/Utc") else UTC
     except (KeyError, ValueError):
         zone = tz
     return naive.replace(tzinfo=zone)
 
 
 def _utc_minute(value: datetime) -> str:
-    return value.astimezone(timezone.utc).replace(second=0, microsecond=0).isoformat()
+    return value.astimezone(UTC).replace(second=0, microsecond=0).isoformat()
 
 
 def norm_reminder(value: str | None) -> str | None:
@@ -268,7 +268,7 @@ def norm_reminder(value: str | None) -> str | None:
         return None
 
 
-def rrule_from_pattern(rec: dict[str, Any] | None, due: str | None) -> Any:
+def rrule_from_pattern(rec: dict[str, Any] | None) -> Any:
     """Graph patternedRecurrence to an RRULE, KEEP when it has no RRULE we use, None when not repeating."""
     if not rec or not rec.get("pattern"):
         return None
@@ -352,14 +352,14 @@ def task_from_remote(task: dict[str, Any], tz: ZoneInfo) -> dict[str, Any]:
         "important": task.get("importance") == "high",
         "due": due,
         "done": task.get("status") == "completed",
-        "recurrence": rrule_from_pattern(task.get("recurrence"), due),
+        "recurrence": rrule_from_pattern(task.get("recurrence")),
         "reminder": reminder,
     }
 
 
 def completed_at_from_remote(task: dict[str, Any], tz: ZoneInfo) -> str:
     at = _parse_dtz(task.get("completedDateTime"), tz)
-    return (at or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0).isoformat()
+    return (at or datetime.now(UTC)).astimezone(UTC).replace(microsecond=0).isoformat()
 
 
 def task_from_local(task: dict[str, Any], reminder: str | None) -> dict[str, Any]:

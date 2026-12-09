@@ -34,6 +34,7 @@ _LOGGER = logging.getLogger(__name__)
 class ListBusy(Exception):
     """Another list switch of the same person is still under way."""
 
+
 # To Do has no push to us, so its changes are read on this timer; ours go out after the debounce.
 SYNC_INTERVAL = timedelta(minutes=2)
 DEBOUNCE_SECONDS = 3
@@ -1062,6 +1063,7 @@ class _ListContext:
             step = msgraph.step_from_local(s)
             item = await self.client.request("POST", url, msgraph.step_to_remote(step))
             self.rnd.steps.append({"step_id": s["id"], "task_id": t["id"], "remote_id": item["id"], "snapshot": step})
-        self.rnd.tasks.append(
-            {"task_id": t["id"], "list_id": self.list_id, "remote_id": created["id"], "synced_rev": t["sync_rev"], "snapshot": fields}
-        )
+        self.rnd.tasks.append({
+            "task_id": t["id"], "list_id": self.list_id, "remote_id": created["id"],
+            "synced_rev": t["sync_rev"], "snapshot": fields,
+        })
