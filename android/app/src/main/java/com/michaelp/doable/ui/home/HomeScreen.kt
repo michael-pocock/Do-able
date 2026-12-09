@@ -44,7 +44,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,21 +58,17 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.michaelp.doable.ui.dragToReorder
 import com.michaelp.doable.ui.rememberDragReorderState
 import com.michaelp.doable.DoableApp
 import com.michaelp.doable.data.GroupEntity
 import com.michaelp.doable.data.ListRow
-import com.michaelp.doable.data.MetaEntity
-import com.michaelp.doable.data.Repository
 import androidx.compose.material.icons.filled.Person
-import com.michaelp.doable.data.SmartCounts
 import com.michaelp.doable.sync.SyncEngine
 import com.michaelp.doable.ui.tasks.ListKind
 import com.michaelp.doable.ui.theme.DoableColors
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.delay
 import com.michaelp.doable.update.UpdateBanner
 
@@ -96,22 +91,17 @@ fun homeEntries(lists: List<ListRow>, groups: List<GroupEntity>): List<HomeEntry
     return (loose + grouped).sortedWith(compareBy<HomeEntry> { it.position == null }.thenBy { it.position ?: "" })
 }
 
-private const val META_COLLAPSED = "collapsed_groups"
-
 @Composable
 fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettings: () -> Unit = {}) {
-    val repo = app.container.repo
-    val scope = rememberCoroutineScope()
-    val lists by remember { repo.lists() }.collectAsState(initial = emptyList())
-    val groups by remember { repo.groups() }.collectAsState(initial = emptyList())
-    val counts by remember { repo.smartCounts() }.collectAsState(initial = SmartCounts(0, 0, 0))
-    val me by remember { repo.dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
-    val assignedCount by remember(me) { me?.let { repo.dao.observeAssignedCount(it) } ?: flowOf(0) }.collectAsState(initial = 0)
-    val sync by app.container.sync.state.collectAsState()
-    val pending by remember { repo.dao.observeOutboxSize() }.collectAsState(initial = 0)
-    val userName by remember { repo.dao.observeMeta(Repository.META_USER_NAME) }.collectAsState(initial = null)
-    val collapsedText by remember { repo.dao.observeMeta(META_COLLAPSED) }.collectAsState(initial = null)
-    val collapsed = collapsedText?.split(',')?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+    val vm = viewModel { HomeViewModel(app) }
+    val lists by vm.lists.collectAsStateWithLifecycle()
+    val groups by vm.groups.collectAsStateWithLifecycle()
+    val counts by vm.counts.collectAsStateWithLifecycle()
+    val assignedCount by vm.assignedCount.collectAsStateWithLifecycle()
+    val sync by vm.sync.collectAsStateWithLifecycle()
+    val pending by vm.pending.collectAsStateWithLifecycle()
+    val userName by vm.userName.collectAsStateWithLifecycle()
+    val collapsed by vm.collapsed.collectAsStateWithLifecycle()
 
     var newList by rememberSaveable { mutableStateOf(false) }
     var newGroup by rememberSaveable { mutableStateOf(false) }
@@ -144,11 +134,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
         val listId = (key as String).removePrefix("l-")
         val groupId = (target as String).removePrefix("g-")
         dragRows = null
-        val open = collapsed - groupId // show where it went
-        app.launchIo {
-            if (open != collapsed) repo.dao.setMeta(MetaEntity(META_COLLAPSED, open.joinToString(",")))
-            repo.setListGroup(listId, groupId)
-        }
+        vm.moveListIntoGroup(listId, groupId)
     }
     drag.onStart = { key ->
         val groupDrag = (key as String).startsWith("g-")
@@ -171,8 +157,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
         if (current.map { it.key } == dragStart && (moved == null || target == moved.groupId)) {
             dragRows = null // dropped where it was
         } else {
-            val layout = homeLayout(current, moved?.id, target)
-            app.launchIo { repo.applyHomeLayout(layout.top, layout.groups, layout.moves) }
+            vm.applyLayout(homeLayout(current, moved?.id, target))
         }
     }
     // Normally the saved order replaces the dragged one as soon as it is stored; never wait long.
@@ -181,11 +166,6 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
             delay(4000)
             dragRows = null
         }
-    }
-
-    fun toggleCollapsed(id: String) {
-        val next = if (id in collapsed) collapsed - id else collapsed + id
-        app.launchIo { repo.dao.setMeta(MetaEntity(META_COLLAPSED, next.joinToString(","))) }
     }
 
     Scaffold(
@@ -275,7 +255,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
                             dragging = drag.draggingKey == row.key,
                             dropTarget = drag.intoKey == row.key,
                             modifier = Modifier.dragToReorder(drag, row.key),
-                            onToggle = { toggleCollapsed(row.group.id) },
+                            onToggle = { vm.toggleCollapsed(row.group.id) },
                         ) { action -> groupAction = action to row.group }
                     }
                 }
@@ -291,14 +271,14 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
             onDismiss = { newList = false },
             onConfirm = { name, icon, color, kind ->
                 newList = false
-                scope.launch { openList(ListKind.LIST, app.io { repo.createList(name, icon, color, kind) }) }
+                vm.createList(name, icon, color, kind) { openList(ListKind.LIST, it) }
             },
         )
     }
     if (newGroup) {
         NameDialog("New group", "", onDismiss = { newGroup = false }) { name ->
             newGroup = false
-            app.launchIo { repo.createGroup(name) }
+            vm.createGroup(name)
         }
     }
 
@@ -307,13 +287,13 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
         when (action) {
             GroupAction.Rename -> NameDialog("Rename group", group.name, onDismiss = close) { name ->
                 close()
-                app.launchIo { repo.renameGroup(group.id, name) }
+                vm.renameGroup(group.id, name)
             }
             GroupAction.Ungroup -> AlertDialog(
                 onDismissRequest = close,
                 title = { Text("Ungroup “${group.name}”?") },
                 text = { Text("The group is removed. Its lists stay, outside any group.") },
-                confirmButton = { TextButton(onClick = { close(); app.launchIo { repo.deleteGroup(group.id) } }) { Text("Ungroup") } },
+                confirmButton = { TextButton(onClick = { close(); vm.ungroup(group.id) }) { Text("Ungroup") } },
                 dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
             )
         }
@@ -324,7 +304,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
             onDismissRequest = { confirmSignOut = false },
             title = { Text("Sign out?") },
             text = { Text(if (pending > 0) "$pending changes have not reached Home Assistant yet and will be lost." else "Your lists stay on Home Assistant.") },
-            confirmButton = { TextButton(onClick = { confirmSignOut = false; app.launchIo { app.container.signOut(app) } }) { Text("Sign out") } },
+            confirmButton = { TextButton(onClick = { confirmSignOut = false; vm.signOut() }) { Text("Sign out") } },
             dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )
     }
