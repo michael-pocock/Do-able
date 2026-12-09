@@ -30,44 +30,33 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.michaelp.doable.DoableApp
-import com.michaelp.doable.data.Repository
-import com.michaelp.doable.net.CommandException
-import com.michaelp.doable.net.HaSocket
-import com.michaelp.doable.sync.Person
 import com.michaelp.doable.ui.theme.DoableColors
-import kotlinx.coroutines.launch
 
 /** Who has a list (docs/designs/Share.dc.html). Owners can add and remove people. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShareScreen(app: DoableApp, listId: String, back: () -> Unit) {
-    val dao = app.container.repo.dao
-    val sync = app.container.sync
-    val list by remember(listId) { dao.observeList(listId) }.collectAsState(initial = null)
-    val members by remember(listId) { dao.observeMembers(listId) }.collectAsState(initial = emptyList())
-    val myId by remember { dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
-    val cached by remember { dao.observeMeta(Repository.META_USERS) }.collectAsState(initial = null)
-    val connection by app.container.socket.status.collectAsState()
-    val online = connection == HaSocket.Status.Connected
-    val people = Person.parse(cached)
+    val vm = viewModel { ShareViewModel(app, listId) }
+    val list by vm.list.collectAsStateWithLifecycle()
+    val members by vm.members.collectAsStateWithLifecycle()
+    val myId by vm.myId.collectAsStateWithLifecycle()
+    val people by vm.people.collectAsStateWithLifecycle()
+    val online by vm.online.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    val error by vm.error.collectAsStateWithLifecycle()
     val names = people.associate { it.id to it.name }
-    val scope = rememberCoroutineScope()
-
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
     var confirmStop by remember { mutableStateOf(false) }
 
     val isOwner = list?.ownerId != null && list?.ownerId == myId
@@ -75,28 +64,7 @@ fun ShareScreen(app: DoableApp, listId: String, back: () -> Unit) {
     val others = members.filter { it.role != "owner" }.map { it.userId }
     val candidates = people.filter { it.id !in memberIds }
 
-    // Refresh the household list whenever we are online.
-    LaunchedEffect(online) { if (online) runCatching { sync.users() } }
-
-    fun change(newMembers: List<String>, expose: Boolean? = null) {
-        busy = true
-        error = null
-        scope.launch {
-            try {
-                sync.share(listId, newMembers, expose)
-            } catch (e: CommandException) {
-                error = when (e.code) {
-                    "not_owner" -> "Only the owner can change who has this list."
-                    "unknown_user" -> "That person is no longer a Home Assistant user."
-                    else -> "Home Assistant refused the change (${e.code})."
-                }
-            } catch (e: Exception) {
-                error = "Connect to Home Assistant to change sharing."
-            } finally {
-                busy = false
-            }
-        }
-    }
+    fun change(newMembers: List<String>, expose: Boolean? = null) = vm.change(newMembers, expose)
 
     Scaffold(
         containerColor = DoableColors.SharedTint,
