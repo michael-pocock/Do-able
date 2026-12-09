@@ -35,6 +35,7 @@ jobs:
           if ! git diff --quiet -- app/schemas; then
             echo "::error::The Room schema changed. Commit android/app/schemas, bump the database version and add a migration."
             git diff --stat -- app/schemas
+            git diff -- app/schemas
             exit 1
           fi
       - uses: actions/upload-artifact@v7
