@@ -44,7 +44,7 @@ data class ListRow(
     @ColumnInfo(name = "member_count") val memberCount: Int,
     val position: String?,
     @ColumnInfo(name = "group_id") val groupId: String?,
-    val kind: String = "tasks",
+    val kind: String = ListKinds.TASKS,
 )
 
 data class Suggestion(val title: String, val quantity: String?, @ColumnInfo(name = "last_added") val lastAdded: String?)

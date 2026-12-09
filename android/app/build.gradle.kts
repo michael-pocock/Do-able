@@ -60,6 +60,12 @@ android {
         unitTests.isIncludeAndroidResources = true
     }
 
+    // The exported Room schemas, for MigrationTest. Robolectric reads the tested variant's assets,
+    // not the test source set's, so they go in debug only (a few KB; release builds don't carry them).
+    sourceSets {
+        getByName("debug").assets.srcDir("$projectDir/schemas")
+    }
+
     lint {
         warningsAsErrors = false
         abortOnError = true

@@ -44,12 +44,13 @@ class HaSocket(
     private val _status = MutableStateFlow(Status.Disconnected)
     val status: StateFlow<Status> = _status
 
-    private var socket: WebSocket? = null
-    private var ready: CompletableDeferred<Unit>? = null
+    // Written by connect/close on the caller's thread, read on OkHttp's listener thread.
+    @Volatile private var socket: WebSocket? = null
+    @Volatile private var ready: CompletableDeferred<Unit>? = null
     private val nextId = AtomicInteger(1)
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonElement>>()
     private val subscriptions = ConcurrentHashMap<Int, Channel<JsonObject>>()
-    private var closed = CompletableDeferred<Unit>()
+    @Volatile private var closed = CompletableDeferred<Unit>()
 
     /** Completes when the current connection drops. */
     suspend fun awaitClosed() = closed.await()
@@ -63,7 +64,7 @@ class HaSocket(
         ready = gate
         closed = CompletableDeferred()
         _status.value = Status.Connecting
-        socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), Listener(token))
+        socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), Listener(token, gate))
         try {
             awaitOrTimeout(gate, 20_000, "Home Assistant did not accept the connection in time")
         } catch (e: Exception) {
@@ -145,17 +146,18 @@ class HaSocket(
         closed.complete(Unit)
     }
 
-    private inner class Listener(private val token: String) : WebSocketListener() {
+    /** [gate] is this connection's own, so a late message can't settle a newer connection's wait. */
+    private inner class Listener(private val token: String, private val gate: CompletableDeferred<Unit>) : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, text: String) {
             val msg = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return
             when (msg["type"]?.jsonPrimitive?.content) {
                 "auth_required" -> webSocket.send(
                     buildJsonObject { put("type", "auth"); put("access_token", token) }.toString(),
                 )
-                "auth_ok" -> ready?.complete(Unit)
+                "auth_ok" -> gate.complete(Unit)
                 "auth_invalid" -> {
                     auth.invalidateAccessToken()
-                    ready?.completeExceptionally(IOException("Home Assistant refused the access token"))
+                    gate.completeExceptionally(IOException("Home Assistant refused the access token"))
                     webSocket.close(1000, null)
                 }
                 "result" -> {

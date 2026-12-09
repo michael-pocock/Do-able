@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.michaelp.doable.ui.theme.DoableColors
 import java.text.BreakIterator
 import com.michaelp.doable.data.GroupEntity
+import com.michaelp.doable.data.ListKinds
 
 /** Emoji offered for lists; any other emoji can be typed at the start of the title. */
 val LIST_ICONS = listOf(
@@ -113,7 +114,7 @@ fun ListDialog(
     onDismiss: () -> Unit,
     onConfirm: (name: String, icon: String?, color: String?, kind: String) -> Unit,
 ) {
-    var kind by rememberSaveable { mutableStateOf("tasks") }
+    var kind by rememberSaveable { mutableStateOf(ListKinds.TASKS) }
     var name by rememberSaveable { mutableStateOf(initialName) }
     var icon by rememberSaveable { mutableStateOf(initialIcon) }
     var color by rememberSaveable { mutableStateOf(initialColor) }
@@ -153,7 +154,7 @@ fun ListDialog(
                 }
                 if (showKind) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        listOf("tasks" to "Tasks", "shopping" to "Shopping").forEach { (key, label) ->
+                        listOf(ListKinds.TASKS to "Tasks", ListKinds.SHOPPING to "Shopping").forEach { (key, label) ->
                             Row(
                                 Modifier.clickable { kind = key }.padding(end = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,

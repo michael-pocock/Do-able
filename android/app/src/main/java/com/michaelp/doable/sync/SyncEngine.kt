@@ -7,6 +7,8 @@ import com.michaelp.doable.data.AppDatabase
 import com.michaelp.doable.data.MetaEntity
 import com.michaelp.doable.data.Repository
 import com.michaelp.doable.data.ServerRows
+import com.michaelp.doable.data.SyncEntity
+import com.michaelp.doable.data.SyncOp
 import com.michaelp.doable.net.CommandException
 import com.michaelp.doable.net.HaSocket
 import kotlinx.coroutines.CoroutineScope
@@ -340,47 +342,47 @@ class SyncEngine(
 
     private fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
 
-    private suspend fun pending(id: String, entity: String): List<Pair<String, Map<String, JsonElement>>> =
-        dao.outboxFor(id).filter { it.entity == entity }.map { it.op to parse(it.values) }
+    private suspend fun pending(id: String, entity: SyncEntity): List<Pair<SyncOp?, Map<String, JsonElement>>> =
+        dao.outboxFor(id).filter { it.entity == entity.wire }.map { SyncOp.of(it.op) to parse(it.values) }
 
     private suspend fun overlayTask(row: TaskEntity) =
-        pending(row.id, "task").fold(row) { acc, (op, v) ->
+        pending(row.id, SyncEntity.TASK).fold(row) { acc, (op, v) ->
             when (op) {
-                "update" -> ServerRows.applyToTask(acc, v)
-                "delete" -> acc.copy(deleted = true)
-                "restore" -> acc.copy(deleted = false)
+                SyncOp.UPDATE -> ServerRows.applyToTask(acc, v)
+                SyncOp.DELETE -> acc.copy(deleted = true)
+                SyncOp.RESTORE -> acc.copy(deleted = false)
                 else -> acc
             }
         }
 
     private suspend fun overlayStep(row: StepEntity) =
-        pending(row.id, "step").fold(row) { acc, (op, v) ->
+        pending(row.id, SyncEntity.STEP).fold(row) { acc, (op, v) ->
             when (op) {
-                "update" -> ServerRows.applyToStep(acc, v)
-                "delete" -> acc.copy(deleted = true)
+                SyncOp.UPDATE -> ServerRows.applyToStep(acc, v)
+                SyncOp.DELETE -> acc.copy(deleted = true)
                 else -> acc
             }
         }
 
     private suspend fun overlayList(row: ListEntity) =
-        pending(row.id, "list").fold(row) { acc, (op, v) ->
+        pending(row.id, SyncEntity.LIST).fold(row) { acc, (op, v) ->
             when (op) {
-                "update" -> ServerRows.applyToList(acc, v)
-                "delete" -> acc.copy(deleted = true)
+                SyncOp.UPDATE -> ServerRows.applyToList(acc, v)
+                SyncOp.DELETE -> acc.copy(deleted = true)
                 else -> acc
             }
         }
 
     private suspend fun overlayPref(row: ListPrefEntity) =
-        pending(row.listId, "list_pref").fold(row) { acc, (op, v) ->
-            if (op == "update" || op == "create") ServerRows.applyToPref(acc, v) else acc
+        pending(row.listId, SyncEntity.LIST_PREF).fold(row) { acc, (op, v) ->
+            if (op == SyncOp.UPDATE || op == SyncOp.CREATE) ServerRows.applyToPref(acc, v) else acc
         }
 
     private suspend fun overlayGroup(row: GroupEntity) =
-        pending(row.id, "group").fold(row) { acc, (op, v) ->
+        pending(row.id, SyncEntity.GROUP).fold(row) { acc, (op, v) ->
             when (op) {
-                "update", "create" -> ServerRows.applyToGroup(acc, v)
-                "delete" -> acc.copy(deleted = true)
+                SyncOp.UPDATE, SyncOp.CREATE -> ServerRows.applyToGroup(acc, v)
+                SyncOp.DELETE -> acc.copy(deleted = true)
                 else -> acc
             }
         }
@@ -444,8 +446,8 @@ class SyncEngine(
         when (r["status"]?.jsonPrimitive?.content) {
             "conflict" -> {
                 val current = r["current"] as? JsonObject ?: return false
-                when (entity) {
-                    "task" -> {
+                when (SyncEntity.of(entity)) {
+                    SyncEntity.TASK -> {
                         val task = overlayTask(ServerRows.task(current))
                         dao.upsertTasks(listOf(task))
                         val text = if (r["reason"]?.jsonPrimitive?.contentOrNull == "deleted") {
@@ -455,8 +457,9 @@ class SyncEngine(
                         }
                         dao.addNotice(text, task.id)
                     }
-                    "step" -> dao.upsertSteps(listOf(overlayStep(ServerRows.step(current))))
-                    "list" -> dao.upsertLists(listOf(overlayList(ServerRows.list(current))))
+                    SyncEntity.STEP -> dao.upsertSteps(listOf(overlayStep(ServerRows.step(current))))
+                    SyncEntity.LIST -> dao.upsertLists(listOf(overlayList(ServerRows.list(current))))
+                    else -> Unit
                 }
             }
             "error" -> {
