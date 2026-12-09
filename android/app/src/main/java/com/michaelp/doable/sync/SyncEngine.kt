@@ -33,6 +33,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.util.UUID
+import java.io.IOException
+import com.michaelp.doable.data.TaskEntity
+import com.michaelp.doable.data.StepEntity
+import com.michaelp.doable.data.ListEntity
+import com.michaelp.doable.data.ListPrefEntity
+import com.michaelp.doable.data.GroupEntity
+import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CancellationException
 
 /**
  * Keeps Room in step with the server (docs/PLAN.md, "Sync, offline and conflicts").
@@ -79,7 +87,7 @@ class SyncEngine(
                         launch {
                             for (signal in outboxSignal) runLock.withLock { flushOutbox() }
                         }
-                        launch { socket.awaitClosed(); throw java.io.IOException("Connection lost") }
+                        launch { socket.awaitClosed(); throw IOException("Connection lost") }
                         events.collect { event -> runLock.withLock { applyChanges(event) } }
                     }
                 } catch (e: AuthRepository.AuthException) {
@@ -88,7 +96,7 @@ class SyncEngine(
                         return@launch
                     }
                     offline(e)
-                } catch (e: kotlinx.coroutines.CancellationException) {
+                } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     offline(e)
@@ -273,7 +281,7 @@ class SyncEngine(
 
     private suspend fun ensureConnected() {
         if (socket.status.value != HaSocket.Status.Connected) {
-            throw java.io.IOException("Not connected to Home Assistant")
+            throw IOException("Not connected to Home Assistant")
         }
     }
 
@@ -335,7 +343,7 @@ class SyncEngine(
     private suspend fun pending(id: String, entity: String): List<Pair<String, Map<String, JsonElement>>> =
         dao.outboxFor(id).filter { it.entity == entity }.map { it.op to parse(it.values) }
 
-    private suspend fun overlayTask(row: com.michaelp.doable.data.TaskEntity) =
+    private suspend fun overlayTask(row: TaskEntity) =
         pending(row.id, "task").fold(row) { acc, (op, v) ->
             when (op) {
                 "update" -> ServerRows.applyToTask(acc, v)
@@ -345,7 +353,7 @@ class SyncEngine(
             }
         }
 
-    private suspend fun overlayStep(row: com.michaelp.doable.data.StepEntity) =
+    private suspend fun overlayStep(row: StepEntity) =
         pending(row.id, "step").fold(row) { acc, (op, v) ->
             when (op) {
                 "update" -> ServerRows.applyToStep(acc, v)
@@ -354,7 +362,7 @@ class SyncEngine(
             }
         }
 
-    private suspend fun overlayList(row: com.michaelp.doable.data.ListEntity) =
+    private suspend fun overlayList(row: ListEntity) =
         pending(row.id, "list").fold(row) { acc, (op, v) ->
             when (op) {
                 "update" -> ServerRows.applyToList(acc, v)
@@ -363,12 +371,12 @@ class SyncEngine(
             }
         }
 
-    private suspend fun overlayPref(row: com.michaelp.doable.data.ListPrefEntity) =
+    private suspend fun overlayPref(row: ListPrefEntity) =
         pending(row.listId, "list_pref").fold(row) { acc, (op, v) ->
             if (op == "update" || op == "create") ServerRows.applyToPref(acc, v) else acc
         }
 
-    private suspend fun overlayGroup(row: com.michaelp.doable.data.GroupEntity) =
+    private suspend fun overlayGroup(row: GroupEntity) =
         pending(row.id, "group").fold(row) { acc, (op, v) ->
             when (op) {
                 "update", "create" -> ServerRows.applyToGroup(acc, v)
@@ -378,7 +386,7 @@ class SyncEngine(
         }
 
     private fun parse(text: String): Map<String, JsonElement> =
-        kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject
+        Json.parseToJsonElement(text).jsonObject
 
     /**
      * Sends queued changes in order until the outbox is empty.

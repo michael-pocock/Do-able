@@ -21,6 +21,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.async
 
 /** Everything the app shares, built once. */
 class AppContainer(app: Application) {
@@ -89,12 +92,31 @@ class DoableApp : Application() {
 
     /** Keeps the phone's alarms in step with my reminders while the app's process runs. */
     private fun watchReminders() {
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        ioScope.launch {
             container.db.dao().observeReminderAlarms().collect { container.reminders.sync(it) }
         }
     }
 
+    /**
+     * Work that must finish even when the screen that started it closes, such as saving an edit.
+     * One scope for the whole app (not a new one per call), and a failure is logged, not lost.
+     */
+    val ioScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.e(TAG, "Background work failed", e) },
+    )
+
     fun launchIo(block: suspend CoroutineScope.() -> Unit) {
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch(block = block)
+        ioScope.launch(block = block)
+    }
+
+    /**
+     * Runs [block] in [ioScope] and returns its result. The work finishes even if the caller (a
+     * screen's scope) is cancelled; only the caller's use of the result is skipped then, such as
+     * opening a new list after the person has already left the screen.
+     */
+    suspend fun <T> io(block: suspend CoroutineScope.() -> T): T = ioScope.async(block = block).await()
+
+    private companion object {
+        const val TAG = "Doable"
     }
 }
