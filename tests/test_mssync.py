@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant
 
 from custom_components.doable import msgraph, mssync
 from custom_components.doable.const import CONF_MS_CLIENT_ID, DOMAIN, MS_SYNC
+from custom_components.doable.db import Database
 from custom_components.doable.msgraph import KEEP, GraphError
 
 from .conftest import new_id
@@ -175,23 +176,23 @@ def op(kind: str, entity: str, obj_id: str, values: dict[str, Any] | None = None
 
 
 async def write(hass, user_id: str, *ops: dict[str, Any]) -> list[dict[str, Any]]:
-    result = await hass.data[DOMAIN].async_write("mutate", user_id, new_id(), list(ops))
+    result = await hass.data[DOMAIN].async_write(Database.mutate, user_id, new_id(), list(ops))
     assert all(r["status"] == "applied" for r in result["results"]), result
     return result["results"]
 
 
 async def local_tasks(hass, user_id: str, list_id: str) -> dict[str, dict[str, Any]]:
-    tasks = await hass.data[DOMAIN].async_read("list_tasks", list_id)
+    tasks = await hass.data[DOMAIN].async_run(Database.list_tasks, list_id)
     return {t["title"]: t for t in tasks}
 
 
 async def lists_by_name(hass, user_id: str) -> dict[str, str]:
-    snap = await hass.data[DOMAIN].async_write("bootstrap", user_id)
+    snap = await hass.data[DOMAIN].async_write(Database.bootstrap, user_id)
     return {lst["name"]: lst["id"] for lst in snap["lists"] if not lst["deleted"]}
 
 
 async def link(hass, user_id: str) -> None:
-    await hass.data[DOMAIN].async_read("ms_link", user_id, "rt", "anna@example.com")
+    await hass.data[DOMAIN].async_run(Database.ms_link, user_id, "rt", "anna@example.com")
 
 
 async def round_(hass, user_id: str) -> None:
@@ -208,7 +209,7 @@ async def test_first_round_pairs_and_copies_both_ways(hass, graph):
     graph.add_list("Someone else's", owner=False)
     graph.add_list("Flagged email", wellknown="flaggedEmails")
 
-    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    inbox = await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     groceries, shop_local = new_id(), new_id()
     await write(hass, user, op("create", "list", groceries, {"name": "Groceries"}),
                 op("create", "list", shop_local, {"name": "shopping"}))
@@ -219,13 +220,13 @@ async def test_first_round_pairs_and_copies_both_ways(hass, graph):
 
     await link(hass, user)
     # A list only in Do-able goes to To Do once switched on; "shopping" pairs by name anyway.
-    await hass.data[DOMAIN].async_read("ms_set_choices", user, [("local", groceries, True)])
+    await hass.data[DOMAIN].async_run(Database.ms_set_choices, user, [("local", groceries, True)])
     await round_(hass, user)
 
     names = await lists_by_name(hass, user)
     assert set(names) == {"Tasks", "Groceries", "shopping"}  # nothing from lists shared with Anna
     milk = (await local_tasks(hass, user, inbox))["Milk"]
-    steps = await hass.data[DOMAIN].async_read("_rows_in", "steps", "task_id", [milk["id"]], True)
+    steps = await hass.data[DOMAIN].async_run(Database._rows_in, "steps", "task_id", [milk["id"]], True)
     assert [(s["title"], s["done"]) for s in steps] == [("Oat", True)]
     shop_tasks = await local_tasks(hass, user, shop_local)
     assert list(shop_tasks) == ["Eggs"]  # paired by title, not copied twice
@@ -244,7 +245,7 @@ async def test_rounds_settle_and_changes_flow(hass, graph):
     graph.add_task(remote_inbox, "Bin day", dueDateTime={"dateTime": "2026-12-08T00:00:00", "timeZone": "Europe/Berlin"},
                    recurrence={"pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["tuesday"]},
                                "range": {"type": "noEnd", "startDate": "2026-12-08"}})
-    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    inbox = await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     await link(hass, user)
     await round_(hass, user)
     bin_day = (await local_tasks(hass, user, inbox))["Bin day"]
@@ -252,11 +253,11 @@ async def test_rounds_settle_and_changes_flow(hass, graph):
 
     # A round with nothing new writes nothing on either side.
     store = hass.data[DOMAIN]
-    rev = await store.async_read("current_rev")
+    rev = await store.async_run(Database.current_rev)
     graph.writes.clear()
     await round_(hass, user)
     await round_(hass, user)
-    assert await store.async_read("current_rev") == rev
+    assert await store.async_run(Database.current_rev) == rev
     assert graph.writes == []
 
     # Do-able renames Milk; Microsoft completes it: both arrive.
@@ -286,17 +287,17 @@ async def test_rounds_settle_and_changes_flow(hass, graph):
     assert graph.titles(remote_inbox) == []
 
     # And it settles again.
-    rev = await store.async_read("current_rev")
+    rev = await store.async_run(Database.current_rev)
     graph.writes.clear()
     await round_(hass, user)
-    assert await store.async_read("current_rev") == rev
+    assert await store.async_run(Database.current_rev) == rev
     assert graph.writes == []
 
 
 async def test_steps_and_reminders(hass, graph):
     user = (await hass.auth.async_create_user("Anna")).id
     graph.add_list("Tasks", wellknown="defaultList")
-    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    inbox = await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     task_id, step_id = new_id(), new_id()
     await write(hass, user, op("create", "task", task_id, {"list_id": inbox, "title": "Pack"}),
                 op("create", "step", step_id, {"task_id": task_id, "title": "Passport"}),
@@ -313,7 +314,7 @@ async def test_steps_and_reminders(hass, graph):
     graph.touch(remote["id"])
     await write(hass, user, {**op("update", "step", step_id, {"title": "Passports"}), "base": {"title": "Passport"}})
     await round_(hass, user)
-    steps = await hass.data[DOMAIN].async_read("_rows_in", "steps", "task_id", [task_id], True)
+    steps = await hass.data[DOMAIN].async_run(Database._rows_in, "steps", "task_id", [task_id], True)
     assert sorted((s["title"], s["done"]) for s in steps) == [("Passports", True), ("Tickets", False)]
     assert sorted(i["displayName"] for i in remote["checklistItems"]) == ["Passports", "Tickets"]
 
@@ -321,7 +322,7 @@ async def test_steps_and_reminders(hass, graph):
     remote["isReminderOn"] = False
     graph.touch(remote["id"])
     await round_(hass, user)
-    rows = await hass.data[DOMAIN].async_read("_user_rows", "reminders", user, True)
+    rows = await hass.data[DOMAIN].async_run(Database._user_rows, "reminders", user, True)
     assert rows == []
 
 
@@ -339,7 +340,7 @@ async def test_list_rename_and_delete_unpair(hass, graph):
     del graph.lists[films]
     await round_(hass, user)
     assert "Movies" in await lists_by_name(hass, user)
-    pairs = await hass.data[DOMAIN].async_read("ms_list_maps", user)
+    pairs = await hass.data[DOMAIN].async_run(Database.ms_list_maps, user)
     assert names["Films"] not in {p["list_id"] for p in pairs}
 
 
@@ -425,7 +426,7 @@ async def test_link_with_device_code(hass, aioclient_mock, make_client):  # noqa
     await hass.async_block_till_done(wait_background_tasks=True)
     status = await anna.ok("doable/ms/status")
     assert status["linked"] and status["account"] == "anna@example.com" and "pending" not in status
-    account = await hass.data[DOMAIN].async_read("ms_account", anna.user.id)
+    account = await hass.data[DOMAIN].async_run(Database.ms_account, anna.user.id)
     assert account["refresh_token"] == "rt"
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -443,7 +444,7 @@ async def test_failed_save_never_deletes_in_microsoft(hass, graph, monkeypatch):
     walmart = graph.add_list("Walmart")
     graph.add_task(walmart, "Bad apple")
     graph.add_task(walmart, "Bread")
-    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     real_apply = dbmod.Database._apply
 
     def refuse(self, user_id, op):
@@ -473,7 +474,7 @@ async def test_pairing_without_local_task_does_not_delete(hass, graph):
     graph.add_list("Tasks", wellknown="defaultList")
     walmart = graph.add_list("Walmart")
     graph.add_task(walmart, "Milk")
-    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     await link(hass, user)
     await round_(hass, user)
     list_id = (await lists_by_name(hass, user))["Walmart"]
@@ -483,7 +484,7 @@ async def test_pairing_without_local_task_does_not_delete(hass, graph):
     store = hass.data[DOMAIN]
     eggs = graph.add_task(walmart, "Eggs")
     graph.versions[eggs] = 1  # older than the stored delta link: read in an earlier round
-    await store.async_read("ms_save_pairs", user, [
+    await store.async_run(Database.ms_save_pairs, user, [
         {"task_id": "00000000-0000-4000-8000-000000000000", "list_id": list_id, "remote_id": eggs,
          "synced_rev": 0, "snapshot": {}},
     ], [], [], [])
@@ -500,7 +501,7 @@ async def test_mass_delete_is_held_back(hass, graph):
     walmart = graph.add_list("Walmart")
     for n in range(mssync.MAX_REMOTE_DELETES + 1):
         graph.add_task(walmart, f"Item {n}")
-    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     await link(hass, user)
     await round_(hass, user)
     list_id = (await lists_by_name(hass, user))["Walmart"]
@@ -523,7 +524,7 @@ async def test_mass_delete_is_held_back(hass, graph):
 
 
 async def lists_full(hass, user_id: str) -> dict[str, dict[str, Any]]:
-    snap = await hass.data[DOMAIN].async_write("bootstrap", user_id)
+    snap = await hass.data[DOMAIN].async_write(Database.bootstrap, user_id)
     return {lst["name"]: lst for lst in snap["lists"] if not lst["deleted"]}
 
 
@@ -570,7 +571,7 @@ async def test_list_icons_follow_to_do(hass, graph):
     await write(hass, user, op("create", "list", pets, {"name": "Pets", "icon": "🐶"}))
     await round_(hass, user)
     assert not any(lst["displayName"] == "🐶Pets" for lst in graph.lists.values())  # native until switched on
-    await hass.data[DOMAIN].async_read("ms_set_choices", user, [("local", pets, True)])
+    await hass.data[DOMAIN].async_run(Database.ms_set_choices, user, [("local", pets, True)])
     await round_(hass, user)
     assert any(lst["displayName"] == "🐶Pets" for lst in graph.lists.values())
 
@@ -588,14 +589,14 @@ async def test_lists_from_before_icons_are_fixed(hass, graph):
     # What the old version left: emoji in the name, or (after a rename) the emoji gone in To Do.
     await write(hass, user, {**op("update", "list", lists["Aldi"]["id"], {"name": "🛒Aldi", "icon": None}),
                              "base": {"name": "Aldi"}})
-    await store.async_read("ms_save_list_map", user, lists["Aldi"]["id"], aldi, "🛒Aldi", None)
+    await store.async_run(Database.ms_save_list_map, user, lists["Aldi"]["id"], aldi, "🛒Aldi", None)
     graph.lists[walmart]["displayName"] = "Walmart"
-    await store.async_read("ms_save_list_map", user, lists["Walmart"]["id"], walmart, "Walmart", None)
+    await store.async_run(Database.ms_save_list_map, user, lists["Walmart"]["id"], walmart, "Walmart", None)
     # Renamed here, then the old sync pulled To Do's name with the emoji back in: the icon shows twice.
     wegmans = graph.add_list("🧁 Wegmans")
     wegmans_id = new_id()
     await write(hass, user, op("create", "list", wegmans_id, {"name": "🧁 Wegmans", "icon": "🧁"}))
-    await store.async_read("ms_save_list_map", user, wegmans_id, wegmans, "🧁 Wegmans", None)
+    await store.async_run(Database.ms_save_list_map, user, wegmans_id, wegmans, "🧁 Wegmans", None)
 
     await round_(hass, user)
     lists = await lists_full(hass, user)
@@ -629,7 +630,7 @@ async def test_long_list_from_to_do_saves(hass, graph):
     walmart = graph.add_list("Walmart")
     for n in range(450):
         graph.add_task(walmart, f"Item {n}", status="completed" if n % 2 else "notStarted")
-    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     await link(hass, user)
     await round_(hass, user)
     local = await local_tasks(hass, user, (await lists_by_name(hass, user))["Walmart"])
@@ -656,7 +657,7 @@ async def test_unlink_stops_a_running_round(hass, graph, monkeypatch):
     await started.wait()
     await asyncio.wait_for(sync.async_unlink(user), 5)
     assert await round_task == {"status": "stopped"}
-    assert await hass.data[DOMAIN].async_read("ms_account", user) is None
+    assert await hass.data[DOMAIN].async_run(Database.ms_account, user) is None
 
 
 async def test_task_listed_twice_in_delta_is_created_once(hass, graph, monkeypatch):
@@ -672,12 +673,12 @@ async def test_task_listed_twice_in_delta_is_created_once(hass, graph, monkeypat
         return items + [dict(i) for i in items if i.get("title") == "Cottage cheese"], link
 
     monkeypatch.setattr(graph, "get_all", twice)
-    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     await link(hass, user)
     await round_(hass, user)
     await round_(hass, user)
     list_id = (await lists_by_name(hass, user))["Aldi"]
-    tasks = await hass.data[DOMAIN].async_read("list_tasks", list_id)
+    tasks = await hass.data[DOMAIN].async_run(Database.list_tasks, list_id)
     assert sorted(t["title"] for t in tasks) == ["Cottage cheese", "Ground beef"]
     assert graph.titles(aldi) == ["Cottage cheese", "Ground beef"]
 
@@ -692,7 +693,7 @@ async def test_copies_made_by_the_old_sync_are_removed(hass, graph):
     aldi = graph.add_list("Aldi")
     graph.add_task(aldi, "Vegetable soup")
     graph.add_task(aldi, "Milk")
-    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     await link(hass, user)
     await round_(hass, user)
     list_id = (await lists_by_name(hass, user))["Aldi"]
@@ -710,7 +711,7 @@ async def test_copies_made_by_the_old_sync_are_removed(hass, graph):
     conn.close()
 
     await round_(hass, user)
-    tasks = await hass.data[DOMAIN].async_read("list_tasks", list_id)
+    tasks = await hass.data[DOMAIN].async_run(Database.list_tasks, list_id)
     assert sorted(t["title"] for t in tasks) == ["Milk", "Milk", "Vegetable soup"]
     assert copy_id not in {t["id"] for t in tasks}
     assert graph.titles(aldi) == ["Milk", "Milk", "Vegetable soup"]
@@ -748,12 +749,12 @@ async def test_pause_and_resume(hass, graph, make_client):  # noqa: F811
     graph.get_all = real
     status = await anna.ok("doable/ms/status")
     assert status["linked"] and status["paused"]
-    assert len(await hass.data[DOMAIN].async_read("ms_list_maps", anna.user.id)) == 1
+    assert len(await hass.data[DOMAIN].async_run(Database.ms_list_maps, anna.user.id)) == 1
 
     # Paused: no rounds, and Sync now says so.
     graph.add_task(remote_inbox, "Bread")
     await hass.data[MS_SYNC].async_sync_all()
-    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", anna.user.id)
+    inbox = await hass.data[DOMAIN].async_write(Database.ensure_inbox, anna.user.id)
     assert "Bread" not in await local_tasks(hass, anna.user.id, inbox)
     assert (await anna.ok("doable/ms/sync")) == {"status": "paused"}
 
@@ -806,7 +807,7 @@ async def test_choose_which_lists_sync(hass, graph, make_client):  # noqa: F811
     assert sorted(await local_tasks(hass, user, aldi_id)) == ["Milk"]
     assert graph.find("Milk")[1]["importance"] == "normal"
     assert graph.titles(aldi) == ["Bread", "Milk"]
-    assert not (await hass.data[DOMAIN].async_read("ms_list_state", user, aldi_id))["maps"]
+    assert not (await hass.data[DOMAIN].async_run(Database.ms_list_state, user, aldi_id))["maps"]
     lists = {e["name"]: e for e in (await anna.ok("doable/ms/lists"))["lists"]}
     assert lists["Aldi"]["synced"] is False and lists["Aldi"]["list_id"] is None
     assert (await anna.ok("doable/ms/list_status", list_id=aldi_id))["synced"] is False
@@ -862,7 +863,7 @@ async def test_to_do_list_switched_off_is_not_brought_in(hass, graph):
     costco = graph.add_list("Costco")
     graph.add_task(costco, "Tyres")
     await link(hass, user)
-    await hass.data[DOMAIN].async_read("ms_set_choices", user, [("remote", costco, False)])
+    await hass.data[DOMAIN].async_run(Database.ms_set_choices, user, [("remote", costco, False)])
     await round_(hass, user)
     assert "Costco" not in await lists_by_name(hass, user)
     entry = next(e for e in await hass.data[MS_SYNC].async_lists(user) if e["remote_id"] == costco)
@@ -881,7 +882,7 @@ async def test_repeat_and_due_changes_replace_the_task_in_to_do(hass, graph):
                                        "range": {"type": "noEnd", "startDate": "2026-12-08"}},
                            categories=["Home"], body={"content": "<p><b>Out by 7</b></p>", "contentType": "html"})
     graph.tasks[remote_inbox][bin_r]["checklistItems"].append({"id": "C900", "displayName": "Green bin", "isChecked": False})
-    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    inbox = await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     await link(hass, user)
     await round_(hass, user)
     bin_day = (await local_tasks(hass, user, inbox))["Bin day"]
@@ -901,7 +902,7 @@ async def test_repeat_and_due_changes_replace_the_task_in_to_do(hass, graph):
     assert [i["displayName"] for i in copy["checklistItems"]] == ["Green bin"]
     local = await local_tasks(hass, user, inbox)
     assert list(local) == ["Bin day"] and local["Bin day"]["id"] == bin_day["id"]
-    steps = await hass.data[DOMAIN].async_read("_rows_in", "steps", "task_id", [bin_day["id"]], True)
+    steps = await hass.data[DOMAIN].async_run(Database._rows_in, "steps", "task_id", [bin_day["id"]], True)
     assert [s["title"] for s in steps] == ["Green bin"]
 
     # Settled: nothing more is written, and a step change still reaches the new copy.
@@ -936,7 +937,7 @@ async def test_one_rejected_task_does_not_stop_the_round(hass, graph):
     remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
     graph.add_task(remote_inbox, "Stuck")
     graph.add_task(remote_inbox, "Fine")
-    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    inbox = await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     await link(hass, user)
     await round_(hass, user)
     local = await local_tasks(hass, user, inbox)
@@ -989,7 +990,7 @@ async def test_shopping_quantity_travels_in_the_title(hass, graph):
     graph.add_list("Tasks", wellknown="defaultList")
     aldi = graph.add_list("Aldi")
     graph.add_task(aldi, "Eggs (12)")
-    await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     shop = new_id()
     await write(hass, user, op("create", "list", shop, {"name": "Aldi", "kind": "shopping"}))
     milk = new_id()
@@ -1023,7 +1024,7 @@ async def test_edit_during_a_round_goes_out_right_after(hass, graph, monkeypatch
     graph.add_list("Tasks", wellknown="defaultList")
     await link(hass, user)
     await round_(hass, user)
-    inbox = await hass.data[DOMAIN].async_write("ensure_inbox", user)
+    inbox = await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
     await write(hass, user, op("create", "task", new_id(), {"list_id": inbox, "title": "First"}))
     sync = hass.data[MS_SYNC]
     if sync._debounce:  # start this round by hand instead
@@ -1066,7 +1067,7 @@ async def test_access_token_is_reused_until_refused(hass, graph, monkeypatch):
     await round_(hass, user)
     await round_(hass, user)
     assert calls == ["rt"]  # one sign-in for both rounds
-    assert (await hass.data[DOMAIN].async_read("ms_account", user))["refresh_token"] == "rt1"
+    assert (await hass.data[DOMAIN].async_run(Database.ms_account, user))["refresh_token"] == "rt1"
 
     # Microsoft refuses the saved token early: the round gets a new one and still succeeds.
     real = graph.get_all
@@ -1138,7 +1139,7 @@ async def test_pull_to_refresh_syncs_one_list(hass, graph, make_client):  # noqa
     assert msg["error"]["code"] == "not_found"
     local = new_id()
     await write(hass, user, op("create", "list", local, {"name": "Only here"}))
-    await hass.data[DOMAIN].async_read("ms_set_choices", user, [("local", local, False)])
+    await hass.data[DOMAIN].async_run(Database.ms_set_choices, user, [("local", local, False)])
     assert await anna.ok("doable/ms/sync", list_id=local) == {"status": "not_synced"}
 
 
@@ -1155,7 +1156,7 @@ async def test_dropped_connection_fails_the_round_cleanly(hass, graph, monkeypat
     monkeypatch.setattr(graph, "get_all", get_all)
     result = await hass.data[MS_SYNC].async_sync_user(user)
     assert result["status"] == "error"
-    assert (await hass.data[DOMAIN].async_read("ms_account", user))["last_error"]
+    assert (await hass.data[DOMAIN].async_run(Database.ms_account, user))["last_error"]
 
 
 def test_retry_after_header():

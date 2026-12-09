@@ -363,9 +363,9 @@ class Database(MsTables):
         self.conn.execute("PRAGMA busy_timeout=5000")
         self._migrate()
         self.access = Access(self.conn)
-        # Lists touched by the last write, for entity updates.
+        # Lists touched by the current write (for entity updates) and its shared activity (for
+        # notifications, see notify.py). The store empties both before every write.
         self.touched_lists: set[str] = set()
-        # Shared activity of the last write, for notifications (see notify.py). Reset by the store.
         self.activity: list[dict[str, Any]] = []
 
     # -- setup -------------------------------------------------------------
@@ -717,7 +717,6 @@ class Database(MsTables):
 
     def mutate(self, user_id: str, client_id: str, ops: list[dict[str, Any]]) -> dict[str, Any]:
         """Apply a batch of ops from one client, at most once per client_id."""
-        self.touched_lists = set()
         stored = self.conn.execute(
             "SELECT result FROM applied_mutations WHERE user_id = ? AND client_id = ?",
             (user_id, client_id),
@@ -725,38 +724,34 @@ class Database(MsTables):
         if stored:
             return json.loads(stored[0]) | {"duplicate": True}
 
-        try:
-            with self._transaction():
-                results = []
-                for index, op in enumerate(ops):
-                    self.conn.execute(f"SAVEPOINT op{index}")
-                    noted = len(self.activity)
-                    try:
-                        results.append(self._apply(user_id, op))
-                        self.conn.execute(f"RELEASE op{index}")
-                    except Exception as err:  # noqa: BLE001
-                        # One bad op is refused on its own; the rest of the batch still applies. An
-                        # unexpected error refuses only that op too, so one op can never make the
-                        # phone's whole batch fail again on every retry.
-                        self.conn.execute(f"ROLLBACK TO op{index}")
-                        del self.activity[noted:]
-                        self.conn.execute(f"RELEASE op{index}")
-                        if isinstance(err, OpError):
-                            results.append({"status": "error", "error": err.code, "message": str(err)})
-                        elif isinstance(err, sqlite3.IntegrityError):
-                            _LOGGER.warning("Refused %s %s: %s", op.get("op"), op.get("entity"), err)
-                            results.append({"status": "error", "error": "invalid_value", "message": str(err)})
-                        else:
-                            _LOGGER.exception("Error applying %s %s", op.get("op"), op.get("entity"))
-                            results.append({"status": "error", "error": "server_error", "message": type(err).__name__})
-                result = {"results": results, "rev": self.rev}
-                self.conn.execute(
-                    "INSERT INTO applied_mutations (user_id, client_id, result, at) VALUES (?, ?, ?, ?)",
-                    (user_id, client_id, json.dumps(result), _now()),
-                )
-        except Exception:
-            self.touched_lists = set()
-            raise
+        with self._transaction():
+            results = []
+            for index, op in enumerate(ops):
+                self.conn.execute(f"SAVEPOINT op{index}")
+                noted = len(self.activity)
+                try:
+                    results.append(self._apply(user_id, op))
+                    self.conn.execute(f"RELEASE op{index}")
+                except Exception as err:  # noqa: BLE001
+                    # One bad op is refused on its own; the rest of the batch still applies. An
+                    # unexpected error refuses only that op too, so one op can never make the
+                    # phone's whole batch fail again on every retry.
+                    self.conn.execute(f"ROLLBACK TO op{index}")
+                    del self.activity[noted:]
+                    self.conn.execute(f"RELEASE op{index}")
+                    if isinstance(err, OpError):
+                        results.append({"status": "error", "error": err.code, "message": str(err)})
+                    elif isinstance(err, sqlite3.IntegrityError):
+                        _LOGGER.warning("Refused %s %s: %s", op.get("op"), op.get("entity"), err)
+                        results.append({"status": "error", "error": "invalid_value", "message": str(err)})
+                    else:
+                        _LOGGER.exception("Error applying %s %s", op.get("op"), op.get("entity"))
+                        results.append({"status": "error", "error": "server_error", "message": type(err).__name__})
+            result = {"results": results, "rev": self.rev}
+            self.conn.execute(
+                "INSERT INTO applied_mutations (user_id, client_id, result, at) VALUES (?, ?, ?, ?)",
+                (user_id, client_id, json.dumps(result), _now()),
+            )
         return result
 
     def _apply(self, user_id: str, op: dict[str, Any]) -> dict[str, Any]:
@@ -1285,7 +1280,6 @@ class Database(MsTables):
         self, user_id: str, list_id: str, member_ids: list[str], expose_entity: bool | None = None
     ) -> dict[str, Any]:
         """Set who besides the owner is a member of a list. Owner only."""
-        self.touched_lists = set()
         list_id = _uuid(list_id)
         current = self.get_list(list_id)
         if current is None or not self.access.is_member(user_id, current["id"]):
@@ -1314,7 +1308,6 @@ class Database(MsTables):
 
     def leave(self, user_id: str, list_id: str) -> dict[str, Any]:
         """A member removes themselves from a shared list. The owner cannot leave."""
-        self.touched_lists = set()
         list_id = _uuid(list_id)
         current = self.get_list(list_id)
         if current is None or not self.access.is_member(user_id, current["id"]):
@@ -1328,7 +1321,6 @@ class Database(MsTables):
     # -- settings ----------------------------------------------------------
 
     def set_settings(self, user_id: str, values: dict[str, Any]) -> dict[str, Any]:
-        self.touched_lists = set()
         for key, value in values.items():
             if not isinstance(key, str) or not SETTING_KEY.match(key):
                 raise OpError("invalid_key", str(key))
@@ -1352,7 +1344,6 @@ class Database(MsTables):
     # -- HA todo entity writes (no base values: last writer wins) ----------
 
     def entity_create(self, user_id: str | None, list_id: str, values: dict[str, Any]) -> str:
-        self.touched_lists = set()
         values = _validate(TASK_FIELDS, values | {"list_id": list_id})
         last = self.conn.execute(
             "SELECT MAX(position) FROM tasks WHERE list_id = ? AND deleted = 0", (list_id,)
@@ -1364,7 +1355,6 @@ class Database(MsTables):
         return task_id
 
     def entity_update(self, user_id: str | None, list_id: str, task_id: str, values: dict[str, Any]) -> None:
-        self.touched_lists = set()
         values = _validate(TASK_FIELDS, values)
         current = self.get_task(task_id)
         if current is None or current["list_id"] != list_id or current["deleted"]:
@@ -1384,7 +1374,6 @@ class Database(MsTables):
             self._note_task(user_id, current, self.get_task(task_id))
 
     def entity_delete(self, user_id: str | None, list_id: str, task_ids: list[str]) -> None:
-        self.touched_lists = set()
         with self._transaction():
             for task_id in task_ids:
                 current = self.get_task(task_id)

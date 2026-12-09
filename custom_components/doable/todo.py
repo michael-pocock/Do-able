@@ -19,7 +19,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import DoableConfigEntry
 from . import quantity
 from .const import DOMAIN, SIGNAL_CHANGED
-from .db import OpError
+from .db import Database, OpError
 from .store import DoableStore
 
 
@@ -33,7 +33,7 @@ async def async_setup_entry(
     entities: dict[str, DoableTodoList] = {}
 
     async def sync_entities(_touched: set[str] | None = None) -> None:
-        exposed = {row["id"]: row for row in await store.async_read("exposed_lists")}
+        exposed = {row["id"]: row for row in await store.async_run(Database.exposed_lists)}
         new = [DoableTodoList(store, row) for list_id, row in exposed.items() if list_id not in entities]
         for list_id in list(entities):
             if list_id not in exposed:
@@ -96,8 +96,8 @@ class DoableTodoList(TodoListEntity):
             self.hass.async_create_task(self._refresh())
 
     async def _refresh(self) -> None:
-        tasks = await self._store.async_read("list_tasks", self.list_id)
-        lst = await self._store.async_read("get_list", self.list_id)
+        tasks = await self._store.async_run(Database.list_tasks, self.list_id)
+        lst = await self._store.async_run(Database.get_list, self.list_id)
         self._shopping = bool(lst and lst.get("kind") == "shopping")
         self._tasks = {t["id"]: t for t in tasks}
         self._attr_todo_items = [
@@ -141,7 +141,7 @@ class DoableTodoList(TodoListEntity):
 
     async def async_create_todo_item(self, item: TodoItem) -> None:
         try:
-            await self._store.async_write("entity_create", self._user(), self.list_id, self._values(item))
+            await self._store.async_write(Database.entity_create, self._user(), self.list_id, self._values(item))
         except OpError as err:
             raise HomeAssistantError(str(err)) from err
 
@@ -152,12 +152,12 @@ class DoableTodoList(TodoListEntity):
             if current and current.status == TodoItemStatus.COMPLETED:
                 values.pop("completed_at")  # keep the original completion time
         try:
-            await self._store.async_write("entity_update", self._user(), self.list_id, item.uid, values)
+            await self._store.async_write(Database.entity_update, self._user(), self.list_id, item.uid, values)
         except OpError as err:
             raise HomeAssistantError(str(err)) from err
 
     async def async_delete_todo_items(self, uids: list[str]) -> None:
         try:
-            await self._store.async_write("entity_delete", self._user(), self.list_id, uids)
+            await self._store.async_write(Database.entity_delete, self._user(), self.list_id, uids)
         except OpError as err:
             raise HomeAssistantError(str(err)) from err

@@ -11,6 +11,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from homeassistant.core import HomeAssistant
 
 from custom_components.doable.const import DOMAIN
+from custom_components.doable.db import Database
 
 from .conftest import new_id
 
@@ -328,14 +329,14 @@ async def test_assign_only_to_members_and_cleared_on_leave(hass, setup, make_cli
     private = await make_list(anna, "Private")
     (res,) = await anna.mutate({"op": "update", "entity": "task", "id": task_id, "values": {"list_id": private}})
     assert res["status"] == "applied"
-    task = (await hass.data[DOMAIN].async_read("get_task", task_id))
+    task = (await hass.data[DOMAIN].async_run(Database.get_task, task_id))
     assert task["assignee"] is None
 
     # Leaving a list clears one's assignments in it.
     other = await make_task(anna, list_id, "Bread")
     await anna.mutate({"op": "update", "entity": "task", "id": other, "values": {"assignee": ben.user.id}})
     await ben.ok("doable/leave", list_id=list_id)
-    assert (await hass.data[DOMAIN].async_read("get_task", other))["assignee"] is None
+    assert (await hass.data[DOMAIN].async_run(Database.get_task, other))["assignee"] is None
 
 
 async def test_shared_activity_notifications(hass, setup, make_client, monkeypatch):
@@ -415,3 +416,23 @@ async def test_share_with_a_switched_off_member(hass, setup, make_client):
     assert msg["error"]["code"] == "not_found"
     result = await anna.ok("doable/share", list_id=list_id, user_ids=[eve.user.id])
     assert {m["user_id"] for m in result["members"]} == {anna.user.id, eve.user.id}
+
+
+async def test_each_write_announces_only_its_own_lists(hass, setup):
+    """The store empties a write's touched lists first, so no write repeats an earlier one's."""
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
+
+    from custom_components.doable.const import SIGNAL_CHANGED
+
+    store = hass.data[DOMAIN]
+    seen: list[set[str]] = []
+    async_dispatcher_connect(hass, SIGNAL_CHANGED, seen.append)
+    anna = (await hass.auth.async_create_user("Anna")).id
+    ben = (await hass.auth.async_create_user("Ben")).id
+    list_id = new_id()
+    await store.async_write(
+        Database.mutate, anna, new_id(), [{"op": "create", "entity": "list", "id": list_id, "values": {"name": "Shop"}}]
+    )
+    inbox = await store.async_write(Database.ensure_inbox, ben)
+    await hass.async_block_till_done()
+    assert seen == [{list_id}, {inbox}]

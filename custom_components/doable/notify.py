@@ -18,6 +18,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.util import slugify
 
 from .const import SIGNAL_ACTIVITY
+from .db import Database
 from .store import DoableStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -104,11 +105,11 @@ class Notifier:
             pending["items"].append(item)
 
     async def _send(self, recipient: str, kind: str, actor_id: str | None, items: list[dict[str, Any]], list_name: str) -> None:
-        settings = await self.store.async_read("settings", recipient)
+        settings = await self.store.async_run(Database.settings, recipient)
         if settings.get(SETTING[kind]) is False:
             return
         # Still allowed to see it? (The person may have left the list in the meantime.)
-        visible = [i for i in items if await self.store.async_read("can_see_task", recipient, i["task_id"])]
+        visible = [i for i in items if await self.store.async_run(Database.can_see_task, recipient, i["task_id"])]
         if not visible:
             return
         services = phones(self.hass, recipient)
