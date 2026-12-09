@@ -33,26 +33,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.michaelp.doable.DoableApp
-import com.michaelp.doable.net.CommandException
 import com.michaelp.doable.ui.theme.DoableColors
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -100,71 +94,15 @@ data class MsStatus(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
-    val sync = app.container.sync
+    val vm = viewModel { MicrosoftViewModel(app) }
+    val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var status by remember { mutableStateOf<MsStatus?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var refreshes by remember { mutableIntStateOf(0) }
+    val error = state.error
+    val busy = state.busy
+    val lists = state.lists
+    val switching = state.switching
     var confirmUnlink by remember { mutableStateOf(false) }
-
-    var lists by remember { mutableStateOf<List<MsList>>(emptyList()) }
     var confirmRemove by remember { mutableStateOf<MsList?>(null) }
-    var switching by remember { mutableStateOf(false) }
-
-    suspend fun load() {
-        status = runCatching { MsStatus.parse(sync.microsoft("status")) }
-            .onFailure { error = "Connect to Home Assistant to see Microsoft To Do sync." }
-            .onSuccess { error = null }
-            .getOrNull() ?: status
-        if (status?.linked == true) runCatching { sync.msLists() }.onSuccess { lists = it }
-    }
-
-    /** convert keeps the Do-able list (and its sharing) and only stops syncing it. */
-    fun switchList(list: MsList, enabled: Boolean, convert: Boolean = false) {
-        if (switching) return
-        switching = true
-        lists = lists.map { if (it == list) it.copy(synced = enabled) else it }
-        scope.launch {
-            try {
-                if (convert && list.listId != null) sync.setMsListSync(list.listId, null, false)
-                else sync.setMsListSync(null, list.remoteId, enabled)
-            } catch (e: CommandException) {
-                error = if (e.code == "busy") "Wait for the last list change to finish." else e.message
-            } catch (e: Exception) {
-                error = "Couldn't change “${list.name}”. Connect to Home Assistant and try again."
-            }
-            switching = false
-            refreshes++ // reload, and keep the switches locked while the list is brought in
-        }
-    }
-
-    fun run(command: String, args: Map<String, JsonElement> = emptyMap(), after: (JsonObject) -> Unit = {}) {
-        scope.launch {
-            busy = true
-            try {
-                after(sync.microsoft(command, args))
-            } catch (e: CommandException) {
-                error = e.message
-            } catch (e: Exception) {
-                error = "Connect to Home Assistant and try again."
-            }
-            load()
-            busy = false
-        }
-    }
-
-    // Poll while a code is waiting or a round is running.
-    LaunchedEffect(refreshes) {
-        load()
-        while (true) {
-            val s = status
-            if (s == null || !(s.code != null || s.syncing)) break
-            delay(3_000)
-            load()
-        }
-    }
 
     Scaffold(
         topBar = {
@@ -186,7 +124,7 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
                 color = DoableColors.Muted,
             )
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            val s = status
+            val s = state.status
             when {
                 s == null -> Unit
                 !s.configured -> Text(
@@ -194,7 +132,7 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
                         "and enter the Application (client) ID of your Microsoft app registration.",
                 )
                 s.code != null -> CodeCard(s, context)
-                !s.linked -> Button(onClick = { run("link") { refreshes++ } }, enabled = !busy) { Text("Link Microsoft account") }
+                !s.linked -> Button(onClick = { vm.link() }, enabled = !busy) { Text("Link Microsoft account") }
                 else -> {
                     Text("Linked to ${s.account?.takeIf { it.isNotBlank() } ?: "your Microsoft account"}", fontWeight = FontWeight.SemiBold)
                     Text(
@@ -213,17 +151,17 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
                             color = MaterialTheme.colorScheme.error,
                         )
                         if (err == "sign_in_again") {
-                            Button(onClick = { run("link") { refreshes++ } }, enabled = !busy) { Text("Sign in again") }
+                            Button(onClick = { vm.link() }, enabled = !busy) { Text("Sign in again") }
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (s.paused) {
-                            Button(onClick = { run("pause", mapOf("paused" to JsonPrimitive(false))) { refreshes++ } }, enabled = !busy) {
+                            Button(onClick = { vm.setPaused(false) }, enabled = !busy) {
                                 Text("Resume sync")
                             }
                         } else {
-                            Button(onClick = { run("sync") { refreshes++ } }, enabled = !busy && !s.syncing) { Text("Sync now") }
-                            OutlinedButton(onClick = { run("pause", mapOf("paused" to JsonPrimitive(true))) { refreshes++ } }, enabled = !busy) {
+                            Button(onClick = { vm.syncNow() }, enabled = !busy && !s.syncing) { Text("Sync now") }
+                            OutlinedButton(onClick = { vm.setPaused(true) }, enabled = !busy) {
                                 Text("Pause sync")
                             }
                         }
@@ -242,7 +180,7 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
                                 }
                                 Switch(
                                     checked = l.synced,
-                                    onCheckedChange = { on -> if (on) switchList(l, true) else confirmRemove = l },
+                                    onCheckedChange = { on -> if (on) vm.switchList(l, true) else confirmRemove = l },
                                     enabled = !s.paused && !switching && !s.syncing,
                                 )
                             }
@@ -268,9 +206,9 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
             confirmButton = {
                 Row {
                     TextButton(onClick = { confirmRemove = null }) { Text("Cancel") }
-                    TextButton(onClick = { confirmRemove = null; switchList(l, false, convert = true) }) { Text("Convert") }
+                    TextButton(onClick = { confirmRemove = null; vm.switchList(l, false, convert = true) }) { Text("Convert") }
                     if (!l.inbox) {
-                        TextButton(onClick = { confirmRemove = null; switchList(l, false) }) {
+                        TextButton(onClick = { confirmRemove = null; vm.switchList(l, false) }) {
                             Text("Remove", color = MaterialTheme.colorScheme.error)
                         }
                     }
@@ -284,7 +222,7 @@ fun MicrosoftScreen(app: DoableApp, back: () -> Unit) {
             onDismissRequest = { confirmUnlink = false },
             title = { Text("Unlink Microsoft To Do?") },
             text = { Text("Syncing stops. Your lists and tasks stay in both Do-able and Microsoft To Do.") },
-            confirmButton = { TextButton(onClick = { confirmUnlink = false; run("unlink") }) { Text("Unlink") } },
+            confirmButton = { TextButton(onClick = { confirmUnlink = false; vm.unlink() }) { Text("Unlink") } },
             dismissButton = { TextButton(onClick = { confirmUnlink = false }) { Text("Cancel") } },
         )
     }
