@@ -85,6 +85,8 @@ import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import com.michaelp.doable.data.Repository
+import com.michaelp.doable.sync.Person as HaPerson
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,9 +113,9 @@ fun TaskDetailScreen(app: DoableApp, taskId: String, back: () -> Unit) {
     val listName = lists.firstOrNull { it.id == t.listId }?.name ?: ""
     val shopping = lists.firstOrNull { it.id == t.listId }?.kind == "shopping"
     val listMembers by remember(t.listId) { dao.observeMembers(t.listId) }.collectAsState(initial = emptyList())
-    val usersJson by remember { dao.observeMeta(com.michaelp.doable.data.Repository.META_USERS) }.collectAsState(initial = null)
-    val myId by remember { dao.observeMeta(com.michaelp.doable.data.Repository.META_USER_ID) }.collectAsState(initial = null)
-    val names = remember(usersJson) { com.michaelp.doable.sync.Person.parse(usersJson).associate { it.id to it.name } }
+    val usersJson by remember { dao.observeMeta(Repository.META_USERS) }.collectAsState(initial = null)
+    val myId by remember { dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
+    val names = remember(usersJson) { HaPerson.parse(usersJson).associate { it.id to it.name } }
     var assignMenu by remember { mutableStateOf(false) }
 
     Scaffold(

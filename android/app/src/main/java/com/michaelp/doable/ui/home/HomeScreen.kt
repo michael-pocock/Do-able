@@ -71,6 +71,11 @@ import com.michaelp.doable.data.SmartCounts
 import com.michaelp.doable.sync.SyncEngine
 import com.michaelp.doable.ui.tasks.ListKind
 import com.michaelp.doable.ui.theme.DoableColors
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.delay
+import com.michaelp.doable.update.UpdateBanner
 
 /** Top-level entries of the list drawer: a list, or a group with its lists. */
 sealed interface HomeEntry {
@@ -96,11 +101,12 @@ private const val META_COLLAPSED = "collapsed_groups"
 @Composable
 fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettings: () -> Unit = {}) {
     val repo = app.container.repo
+    val scope = rememberCoroutineScope()
     val lists by remember { repo.lists() }.collectAsState(initial = emptyList())
     val groups by remember { repo.groups() }.collectAsState(initial = emptyList())
     val counts by remember { repo.smartCounts() }.collectAsState(initial = SmartCounts(0, 0, 0))
     val me by remember { repo.dao.observeMeta(Repository.META_USER_ID) }.collectAsState(initial = null)
-    val assignedCount by remember(me) { me?.let { repo.dao.observeAssignedCount(it) } ?: kotlinx.coroutines.flow.flowOf(0) }.collectAsState(initial = 0)
+    val assignedCount by remember(me) { me?.let { repo.dao.observeAssignedCount(it) } ?: flowOf(0) }.collectAsState(initial = 0)
     val sync by app.container.sync.state.collectAsState()
     val pending by remember { repo.dao.observeOutboxSize() }.collectAsState(initial = 0)
     val userName by remember { repo.dao.observeMeta(Repository.META_USER_NAME) }.collectAsState(initial = null)
@@ -172,7 +178,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
     // Normally the saved order replaces the dragged one as soon as it is stored; never wait long.
     LaunchedEffect(dragRows, drag.draggingKey) {
         if (dragRows != null && drag.draggingKey == null) {
-            kotlinx.coroutines.delay(4000)
+            delay(4000)
             dragRows = null
         }
     }
@@ -206,7 +212,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
         },
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding), state = listState) {
-            item(key = "update") { com.michaelp.doable.update.UpdateBanner(app) }
+            item(key = "update") { UpdateBanner(app) }
             item(key = "profile") {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
@@ -295,10 +301,7 @@ fun HomeScreen(app: DoableApp, openList: (ListKind, String?) -> Unit, openSettin
             onDismiss = { newList = false },
             onConfirm = { name, icon, color, kind ->
                 newList = false
-                app.launchIo {
-                    val id = repo.createList(name, icon, color, kind)
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { openList(ListKind.LIST, id) }
-                }
+                scope.launch { openList(ListKind.LIST, app.io { repo.createList(name, icon, color, kind) }) }
             },
         )
     }

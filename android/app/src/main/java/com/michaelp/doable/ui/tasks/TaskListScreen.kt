@@ -103,6 +103,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.delay
 
 enum class ListKind { MY_DAY, IMPORTANT, PLANNED, ASSIGNED, LIST, SEARCH }
 
@@ -257,7 +258,7 @@ fun TaskListScreen(
 
     LaunchedEffect(dragOrder, drag.draggingKey) {
         if (dragOrder != null && drag.draggingKey == null) {
-            kotlinx.coroutines.delay(1500)
+            delay(1500)
             dragOrder = null
         }
     }
@@ -371,10 +372,8 @@ fun TaskListScreen(
                                 if (!isInbox) {
                                     MenuItem("Duplicate list") {
                                         menu = false
-                                        app.launchIo {
-                                            val copy = repo.duplicateList(listId!!) ?: return@launchIo
-                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { openList(copy) }
-                                        }
+                                        val source = listId!!
+                                        scope.launch { app.io { repo.duplicateList(source) }?.let(openList) }
                                     }
                                     if (isOwner) {
                                         DropdownMenuItem(
@@ -536,7 +535,7 @@ fun TaskListScreen(
                     confirmLeave = false
                     scope.launch {
                         val ok = runCatching {
-                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { app.container.sync.leave(listId!!) }
+                            withContext(Dispatchers.IO) { app.container.sync.leave(listId!!) }
                         }.isSuccess
                         if (ok) back() else snackbar.showSnackbar("Connect to Home Assistant to leave this list.")
                     }

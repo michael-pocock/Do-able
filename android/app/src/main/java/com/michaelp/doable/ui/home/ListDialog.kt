@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.michaelp.doable.ui.theme.DoableColors
 import java.text.BreakIterator
+import com.michaelp.doable.data.GroupEntity
 
 /** Emoji offered for lists; any other emoji can be typed at the start of the title. */
 val LIST_ICONS = listOf(
@@ -244,7 +245,7 @@ private fun ColorDot(key: String, color: Color, selected: Boolean, onClick: () -
 /** Group picker shared by Home and the list menu. */
 @Composable
 fun GroupPickerDialog(
-    groups: List<com.michaelp.doable.data.GroupEntity>,
+    groups: List<GroupEntity>,
     current: String?,
     onDismiss: () -> Unit,
     onNewGroup: (String) -> Unit,
