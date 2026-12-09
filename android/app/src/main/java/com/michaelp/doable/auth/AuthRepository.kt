@@ -171,7 +171,7 @@ class AuthRepository(
         val request = Request.Builder().url("$base/auth/token").post(body).build()
         http.newCall(request).execute().use { response ->
             val text = response.body.string()
-            if (response.code == 400 || response.code == 403) {
+            if (loginRefused(response.code, text)) {
                 // invalid_grant: the refresh token was revoked from the HA profile page.
                 throw AuthException("Home Assistant refused the login", revoked = true)
             }
@@ -188,6 +188,22 @@ class AuthRepository(
         private const val KEY_PENDING_BASE = "pending_base"
         private const val KEY_PENDING_STATE = "pending_state"
         private const val KEY_PENDING_VERIFIER = "pending_verifier"
+
+        /**
+         * True only when Home Assistant itself refused the login: an OAuth error answer
+         * (invalid_grant for a revoked token, access_denied for a switched-off user, ...).
+         * A 400 or 403 page from nginx, a geo-block or an IP ban is not one, so it must not
+         * make the person sign in again.
+         */
+        internal fun loginRefused(code: Int, body: String): Boolean {
+            if (code != 400 && code != 401 && code != 403) return false
+            val error = runCatching {
+                (Json.parseToJsonElement(body).jsonObject["error"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+            }.getOrNull() ?: return false
+            return error in REFUSED
+        }
+
+        private val REFUSED = setOf("invalid_grant", "access_denied", "invalid_client", "unauthorized_client", "invalid_request")
 
         private fun randomHex(bytes: Int): String =
             ByteArray(bytes).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
