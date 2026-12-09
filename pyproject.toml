@@ -10,6 +10,6 @@ select = ["E", "F", "W", "B", "UP", "SIM", "C90"]
 "tests/*" = ["E501"]
 
 [tool.ruff.lint.mccabe]
-# Set just above today's most complex function (mssync._sync_list) so nothing grows past it.
-# Lower it as the big functions are split up.
-max-complexity = 31
+# Today's most complex function is db.changes_for; nothing may grow past it.
+# Lower it as the remaining big functions are split up.
+max-complexity = 16
