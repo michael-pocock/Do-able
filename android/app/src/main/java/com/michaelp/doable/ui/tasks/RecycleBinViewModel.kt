@@ -25,7 +25,7 @@ data class RecycleBinState(
 /** Loads a list's deleted tasks from the server and restores them. */
 class RecycleBinViewModel(private val app: DoableApp, private val listId: String) : ViewModel() {
     private val repo = app.container.repo
-    private val sync = app.container.sync
+    private val api = app.container.api
     private val _state = MutableStateFlow(RecycleBinState())
     val state: StateFlow<RecycleBinState> = _state.asStateFlow()
 
@@ -35,7 +35,7 @@ class RecycleBinViewModel(private val app: DoableApp, private val listId: String
             val me = repo.dao.meta(Repository.META_USER_ID)
             val people = Person.parse(repo.dao.meta(Repository.META_USERS)).associate { it.id to it.name }
             _state.update { it.copy(listName = listName, me = me, people = people) }
-            runCatching { sync.deletedTasks(listId) }
+            runCatching { api.deletedTasks(listId) }
                 .onSuccess { tasks -> _state.update { it.copy(tasks = tasks, error = null) } }
                 .onFailure { _state.update { it.copy(error = "Connect to Home Assistant to see deleted tasks.") } }
         }

@@ -40,7 +40,7 @@ data class UpdateCheck(val checking: Boolean = false, val outcome: String? = nul
 
 class SettingsViewModel(private val app: DoableApp) : ViewModel() {
     private val dao = app.container.repo.dao
-    private val sync = app.container.sync
+    private val api = app.container.api
     private val socket = app.container.socket
     val updater: AppUpdater = app.container.updater
 
@@ -73,8 +73,8 @@ class SettingsViewModel(private val app: DoableApp) : ViewModel() {
     }
 
     private suspend fun load() {
-        runCatching { sync.users() }
-        runCatching { sync.settings() }
+        runCatching { api.users() }
+        runCatching { api.settings() }
             .onSuccess { s ->
                 _state.value = SettingsState(
                     sharing = DefaultSharing.parse(s),
@@ -97,7 +97,7 @@ class SettingsViewModel(private val app: DoableApp) : ViewModel() {
         val old = if (key == NOTIFY_ASSIGNED) before.notifyAssigned else before.notifyCompleted
         _state.update { set(it, value) }
         viewModelScope.launch {
-            runCatching { sync.setSettings(mapOf(key to JsonPrimitive(value))) }
+            runCatching { api.setSettings(mapOf(key to JsonPrimitive(value))) }
                 .onSuccess { _state.update { it.copy(error = null) } }
                 .onFailure { _state.update { set(it, old).copy(error = SAVE_FAILED) } }
         }
@@ -107,7 +107,7 @@ class SettingsViewModel(private val app: DoableApp) : ViewModel() {
         val before = _state.value.sharing
         _state.update { it.copy(sharing = next) }
         viewModelScope.launch {
-            runCatching { sync.setDefaultSharing(next) }
+            runCatching { api.setDefaultSharing(next) }
                 .onSuccess { _state.update { it.copy(error = null) } }
                 .onFailure { _state.update { it.copy(sharing = before, error = SAVE_FAILED) } }
         }

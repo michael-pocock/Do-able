@@ -47,6 +47,7 @@ class TaskListViewModel(
     private val repo = app.container.repo
     private val dao = repo.dao
     private val sync = app.container.sync
+    private val api = app.container.api
 
     private fun <T> Flow<T>.state(initial: T): StateFlow<T> =
         stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
@@ -113,7 +114,7 @@ class TaskListViewModel(
                     .distinctUntilChanged()
                     .collectLatest { owner ->
                         if (owner) {
-                            _msList.value = withContext(Dispatchers.IO) { runCatching { sync.msListStatus(listId) }.getOrNull() }
+                            _msList.value = withContext(Dispatchers.IO) { runCatching { api.msListStatus(listId) }.getOrNull() }
                         }
                     }
             }
@@ -124,7 +125,7 @@ class TaskListViewModel(
         val l = _msList.value ?: return
         _msList.value = l.copy(synced = enabled)
         viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) { runCatching { sync.setMsListSync(l.listId, null, enabled) } }
+            val outcome = withContext(Dispatchers.IO) { runCatching { api.setMsListSync(l.listId, null, enabled) } }
             val ok = outcome.isSuccess
             if (!ok) _msList.value = l
             _messages.emit(
@@ -142,7 +143,7 @@ class TaskListViewModel(
     fun leave(left: () -> Unit) {
         val id = listId ?: return
         viewModelScope.launch {
-            val ok = runCatching { withContext(Dispatchers.IO) { sync.leave(id) } }.isSuccess
+            val ok = runCatching { withContext(Dispatchers.IO) { api.leave(id) } }.isSuccess
             if (ok) left() else _messages.emit("Connect to Home Assistant to leave this list.")
         }
     }
