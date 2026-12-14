@@ -109,21 +109,19 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
             item {
                 // Kept on this phone, so it works offline and suits the hand you hold it in.
                 Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)) {
-                    Text("Complete a task by swiping", style = MaterialTheme.typography.bodyLarge)
+                    Text("Swipe a task", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "Swipe a task across to tick it off, or back on. Set on this phone only.",
+                        "One way ticks it off (or back on), the other deletes it, with Undo. Set on this phone only.",
                         style = MaterialTheme.typography.bodySmall,
                         color = DoableColors.Muted,
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SwipeComplete.entries.forEach { option ->
-                            Row(
-                                Modifier.clickable { vm.setSwipe(option) }.padding(end = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(selected = swipe == option, onClick = { vm.setSwipe(option) })
-                                Text(option.label)
-                            }
+                    SwipeComplete.entries.forEach { option ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { vm.setSwipe(option) },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = swipe == option, onClick = { vm.setSwipe(option) })
+                            Text(option.label)
                         }
                     }
                 }

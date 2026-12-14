@@ -32,6 +32,7 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.rememberUpdatedState
@@ -118,8 +119,11 @@ enum class ListKind { MY_DAY, IMPORTANT, PLANNED, ASSIGNED, LIST, SEARCH }
 /** HA people by id, for "Assigned to" on task rows. */
 private val LocalPeople = compositionLocalOf<Map<String, String>> { emptyMap() }
 
-/** Which way a swipe ticks a task off; OFF while a task is being dragged. */
+/** Which way a swipe ticks a task off (the other way deletes); OFF while a task is being dragged. */
 private val LocalSwipe = compositionLocalOf { SwipeComplete.DEFAULT }
+
+/** Deletes a task swiped away, with Undo. */
+private val LocalSwipeDelete = compositionLocalOf<(String) -> Unit> { {} }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -233,11 +237,22 @@ fun TaskListScreen(
         vm.dismissNotice(n.id)
     }
 
+    fun deleteWithUndo(ids: List<String>) {
+        vm.deleteTasks(ids)
+        scope.launch {
+            val text = if (ids.size == 1) "Task deleted" else "${ids.size} tasks deleted"
+            if (snackbar.showSnackbar(text, actionLabel = "Undo") == SnackbarResult.ActionPerformed) {
+                vm.restoreTasks(ids)
+            }
+        }
+    }
+
     // A deleted list (by its owner, elsewhere) closes.
     LaunchedEffect(list?.deleted) { if (list?.deleted == true) back() }
 
     CompositionLocalProvider(
         LocalPeople provides peopleNames,
+        LocalSwipeDelete provides { id -> deleteWithUndo(listOf(id)) },
         LocalSwipe provides if (drag.draggingKey == null && !selecting) swipe else SwipeComplete.OFF,
     ) {
     Scaffold(
@@ -259,13 +274,7 @@ fun TaskListScreen(
                     onDelete = {
                         val ids = selectedTasks.map { it.id }
                         selected = emptySet()
-                        vm.deleteTasks(ids)
-                        scope.launch {
-                            val text = if (ids.size == 1) "Task deleted" else "${ids.size} tasks deleted"
-                            if (snackbar.showSnackbar(text, actionLabel = "Undo") == SnackbarResult.ActionPerformed) {
-                                vm.restoreTasks(ids)
-                            }
-                        }
+                        deleteWithUndo(ids)
                     },
                 )
             } else TopAppBar(
@@ -695,26 +704,46 @@ private fun TaskCard(
     /** A shopping item: its quantity instead of dates and steps. */
     shopping: Boolean = false,
 ) {
-    val (fromStart, fromEnd) = LocalSwipe.current.directions(LocalLayoutDirection.current == LayoutDirection.Rtl)
+    val (fromStart, fromEnd) = LocalSwipe.current.actions(LocalLayoutDirection.current == LayoutDirection.Rtl)
     val swipeState = rememberSwipeToDismissBoxState()
     val latest by rememberUpdatedState(task)
-    // Swiped all the way: tick it off (or back on), then slide the row back in, since it stays
-    // (in the Completed section, or back among the open ones). Once per swipe, whatever recomposes.
+    val actions by rememberUpdatedState(fromStart to fromEnd)
+    val delete by rememberUpdatedState(LocalSwipeDelete.current)
+    var gone by remember(task.id) { mutableStateOf(false) }
+    // Swiped all the way, once per swipe whatever recomposes. Completing slides the row back in,
+    // since it stays (in the Completed section, or back among the open ones); deleting removes it.
     LaunchedEffect(swipeState) {
         snapshotFlow { swipeState.currentValue }
             .filter { it != SwipeToDismissBoxValue.Settled }
-            .collect {
-                vm.setCompleted(latest)
-                swipeState.reset()
+            .collect { value ->
+                val action = if (value == SwipeToDismissBoxValue.StartToEnd) actions.first else actions.second
+                when (action) {
+                    SwipeAction.COMPLETE -> {
+                        vm.setCompleted(latest)
+                        swipeState.reset()
+                    }
+                    SwipeAction.DELETE -> {
+                        // Hide the row until the list drops it, and settle at once: the saved state
+                        // must not come back swiped if Undo brings the task back.
+                        gone = true
+                        swipeState.snapTo(SwipeToDismissBoxValue.Settled)
+                        delete(latest.id)
+                    }
+                    null -> swipeState.reset()
+                }
             }
     }
+    if (gone) return
     SwipeToDismissBox(
         state = swipeState,
         modifier = modifier.fillMaxWidth(),
-        enableDismissFromStartToEnd = fromStart,
-        enableDismissFromEndToStart = fromEnd,
-        gesturesEnabled = fromStart || fromEnd,
-        backgroundContent = { SwipeBackground(swipeState.dismissDirection, task.done) },
+        enableDismissFromStartToEnd = fromStart != null,
+        enableDismissFromEndToStart = fromEnd != null,
+        gesturesEnabled = fromStart != null || fromEnd != null,
+        backgroundContent = {
+            val direction = swipeState.dismissDirection
+            SwipeBackground(direction, if (direction == SwipeToDismissBoxValue.StartToEnd) fromStart else fromEnd, task.done)
+        },
     ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -769,17 +798,24 @@ private fun TaskCard(
     }
 }
 
-/** Behind a task being swiped: a tick (or undo, for a done task) on the side it is uncovering. */
+/**
+ * Behind a task being swiped, on the side it is uncovering: a tick (or undo, for a done task)
+ * on the accent colour, or a bin on red.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SwipeBackground(direction: SwipeToDismissBoxValue, done: Boolean) {
-    if (direction == SwipeToDismissBoxValue.Settled) return
+private fun SwipeBackground(direction: SwipeToDismissBoxValue, action: SwipeAction?, done: Boolean) {
+    if (direction == SwipeToDismissBoxValue.Settled || action == null) return
+    val color = if (action == SwipeAction.DELETE) MaterialTheme.colorScheme.error else DoableColors.Accent
     Box(
-        Modifier.fillMaxSize().background(DoableColors.Accent, RoundedCornerShape(12.dp)).padding(horizontal = 20.dp),
+        Modifier.fillMaxSize().background(color, RoundedCornerShape(12.dp)).padding(horizontal = 20.dp),
         contentAlignment = if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd,
     ) {
-        if (done) Icon(Icons.AutoMirrored.Filled.Undo, "Mark not done", tint = Color.White)
-        else Icon(Icons.Filled.Check, "Mark done", tint = Color.White)
+        when {
+            action == SwipeAction.DELETE -> Icon(Icons.Filled.Delete, "Delete", tint = MaterialTheme.colorScheme.onError)
+            done -> Icon(Icons.AutoMirrored.Filled.Undo, "Mark not done", tint = Color.White)
+            else -> Icon(Icons.Filled.Check, "Mark done", tint = Color.White)
+        }
     }
 }
 
