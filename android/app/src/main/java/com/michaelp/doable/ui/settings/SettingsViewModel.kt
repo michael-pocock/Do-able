@@ -3,10 +3,12 @@ package com.michaelp.doable.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.michaelp.doable.DoableApp
+import com.michaelp.doable.data.MetaEntity
 import com.michaelp.doable.data.Repository
 import com.michaelp.doable.net.HaSocket
 import com.michaelp.doable.sync.DefaultSharing
 import com.michaelp.doable.sync.Person
+import com.michaelp.doable.ui.tasks.SwipeComplete
 import com.michaelp.doable.update.AppRelease
 import com.michaelp.doable.update.AppUpdater
 import kotlinx.coroutines.flow.Flow
@@ -55,6 +57,13 @@ class SettingsViewModel(private val app: DoableApp) : ViewModel() {
         dao.observeMeta(Repository.META_USERS),
         dao.observeMeta(Repository.META_USER_ID),
     ) { cached, me -> Person.parse(cached).filter { it.id != me } }.state(emptyList())
+
+    /** Which way a swipe completes a task; kept on this phone, so it works offline. */
+    val swipe: StateFlow<SwipeComplete> =
+        dao.observeMeta(Repository.META_SWIPE_COMPLETE).map(SwipeComplete::parse).state(SwipeComplete.DEFAULT)
+
+    fun setSwipe(value: SwipeComplete) =
+        app.launchIo { dao.setMeta(MetaEntity(Repository.META_SWIPE_COMPLETE, value.wire)) }
 
     private val _state = MutableStateFlow(SettingsState())
     val state: StateFlow<SettingsState> = _state.asStateFlow()

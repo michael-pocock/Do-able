@@ -489,6 +489,8 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         const val META_REV = "rev"
         const val META_USERS = "users"
         const val META_LAYOUT_RESENT = "layout_resent_v29"
+        /** Which way a swipe completes a task on this phone: right, left or off. */
+        const val META_SWIPE_COMPLETE = "swipe_complete"
 
         fun now(): String = OffsetDateTime.now(ZoneOffset.UTC).withNano(0).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)
 

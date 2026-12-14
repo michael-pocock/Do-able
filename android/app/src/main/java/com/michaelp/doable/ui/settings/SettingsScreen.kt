@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.michaelp.doable.DoableApp
+import com.michaelp.doable.ui.tasks.SwipeComplete
 import com.michaelp.doable.ui.theme.DoableColors
 import com.michaelp.doable.update.AppUpdater
 import androidx.compose.material3.TextButton
@@ -48,6 +50,7 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
     val notifyAssigned = state.notifyAssigned
     val notifyCompleted = state.notifyCompleted
     val error = state.error
+    val swipe by vm.swipe.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
@@ -99,6 +102,29 @@ fun SettingsScreen(app: DoableApp, back: () -> Unit, openMicrosoft: () -> Unit) 
                         TextButton(onClick = { vm.install(available.release) }) { Text("Update") }
                     } else {
                         TextButton(enabled = !checking, onClick = vm::checkForUpdate) { Text("Check for updates") }
+                    }
+                }
+                HorizontalDivider()
+            }
+            item {
+                // Kept on this phone, so it works offline and suits the hand you hold it in.
+                Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)) {
+                    Text("Complete a task by swiping", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Swipe a task across to tick it off, or back on. Set on this phone only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DoableColors.Muted,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SwipeComplete.entries.forEach { option ->
+                            Row(
+                                Modifier.clickable { vm.setSwipe(option) }.padding(end = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(selected = swipe == option, onClick = { vm.setSwipe(option) })
+                                Text(option.label)
+                            }
+                        }
                     }
                 }
                 HorizontalDivider()
