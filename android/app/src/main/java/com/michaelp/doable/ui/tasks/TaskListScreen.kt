@@ -23,7 +23,20 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.filter
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -105,6 +118,9 @@ enum class ListKind { MY_DAY, IMPORTANT, PLANNED, ASSIGNED, LIST, SEARCH }
 /** HA people by id, for "Assigned to" on task rows. */
 private val LocalPeople = compositionLocalOf<Map<String, String>> { emptyMap() }
 
+/** Which way a swipe ticks a task off; OFF while a task is being dragged. */
+private val LocalSwipe = compositionLocalOf { SwipeComplete.DEFAULT }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TaskListScreen(
@@ -127,6 +143,7 @@ fun TaskListScreen(
     val myId by vm.myId.collectAsStateWithLifecycle()
     val peopleNames by vm.people.collectAsStateWithLifecycle()
     val allTasks by vm.tasks.collectAsStateWithLifecycle()
+    val swipe by vm.swipe.collectAsStateWithLifecycle()
     val sort = if (kind == ListKind.LIST) pref?.sort else null
     // Search inside this list: the bar's search button filters what is shown, in place.
     var finding by rememberSaveable(kind, listId) { mutableStateOf(false) }
@@ -219,7 +236,10 @@ fun TaskListScreen(
     // A deleted list (by its owner, elsewhere) closes.
     LaunchedEffect(list?.deleted) { if (list?.deleted == true) back() }
 
-    CompositionLocalProvider(LocalPeople provides peopleNames) {
+    CompositionLocalProvider(
+        LocalPeople provides peopleNames,
+        LocalSwipe provides if (drag.draggingKey == null && !selecting) swipe else SwipeComplete.OFF,
+    ) {
     Scaffold(
         containerColor = tint,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -659,7 +679,7 @@ fun CheckCircle(done: Boolean, onToggle: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun TaskCard(
     vm: TaskListViewModel,
@@ -675,12 +695,33 @@ private fun TaskCard(
     /** A shopping item: its quantity instead of dates and steps. */
     shopping: Boolean = false,
 ) {
+    val (fromStart, fromEnd) = LocalSwipe.current.directions(LocalLayoutDirection.current == LayoutDirection.Rtl)
+    val swipeState = rememberSwipeToDismissBoxState()
+    val latest by rememberUpdatedState(task)
+    // Swiped all the way: tick it off (or back on), then slide the row back in, since it stays
+    // (in the Completed section, or back among the open ones). Once per swipe, whatever recomposes.
+    LaunchedEffect(swipeState) {
+        snapshotFlow { swipeState.currentValue }
+            .filter { it != SwipeToDismissBoxValue.Settled }
+            .collect {
+                vm.setCompleted(latest)
+                swipeState.reset()
+            }
+    }
+    SwipeToDismissBox(
+        state = swipeState,
+        modifier = modifier.fillMaxWidth(),
+        enableDismissFromStartToEnd = fromStart,
+        enableDismissFromEndToStart = fromEnd,
+        gesturesEnabled = fromStart || fromEnd,
+        backgroundContent = { SwipeBackground(swipeState.dismissDirection, task.done) },
+    ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         tonalElevation = 1.dp,
         color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
         border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             Modifier.combinedClickable(
@@ -724,6 +765,21 @@ private fun TaskCard(
                 else Icon(Icons.Outlined.StarOutline, "Mark as important", tint = DoableColors.Muted)
             }
         }
+    }
+    }
+}
+
+/** Behind a task being swiped: a tick (or undo, for a done task) on the side it is uncovering. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeBackground(direction: SwipeToDismissBoxValue, done: Boolean) {
+    if (direction == SwipeToDismissBoxValue.Settled) return
+    Box(
+        Modifier.fillMaxSize().background(DoableColors.Accent, RoundedCornerShape(12.dp)).padding(horizontal = 20.dp),
+        contentAlignment = if (direction == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd,
+    ) {
+        if (done) Icon(Icons.AutoMirrored.Filled.Undo, "Mark not done", tint = Color.White)
+        else Icon(Icons.Filled.Check, "Mark done", tint = Color.White)
     }
 }
 
@@ -771,8 +827,10 @@ private fun AddTaskBar(
         if (text.isNotBlank()) onAdd(text.trim(), null)
         text = ""
     }
-    Surface(color = tint, modifier = Modifier.imePadding()) {
-      Column {
+    Surface(color = tint) {
+      // Edge to edge: keep the field above the navigation bar (gestures or buttons) and the keyboard,
+      // while the bar's colour still runs underneath them.
+      Column(Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
         if (suggestions.isNotEmpty()) {
             // Items bought before: tap to add with the quantity used last time, or the one typed now.
             Row(

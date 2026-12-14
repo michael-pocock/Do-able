@@ -59,6 +59,10 @@ class TaskListViewModel(
     val lists: StateFlow<List<ListRow>> = repo.lists().state(emptyList())
     val myId: StateFlow<String?> = dao.observeMeta(Repository.META_USER_ID).state(null)
 
+    /** Which way a swipe ticks a task off, from Settings. */
+    val swipe: StateFlow<SwipeComplete> =
+        dao.observeMeta(Repository.META_SWIPE_COMPLETE).map(SwipeComplete::parse).state(SwipeComplete.DEFAULT)
+
     /** HA people by id, for "Assigned to" on task rows. */
     val people: StateFlow<Map<String, String>> = dao.observeMeta(Repository.META_USERS)
         .map { json -> Person.parse(json).associate { it.id to it.name } }
