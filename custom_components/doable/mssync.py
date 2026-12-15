@@ -57,11 +57,13 @@ class _Round:
         self.ops: list[dict[str, Any]] = []
         self.owners: list[str] = []  # the task each op belongs to
         self.revs: dict[str, int] = {}
+        self.batches: list[tuple[int, int]] = []  # revisions the round's own batches made: (after, up to)
         self.tasks: list[dict[str, Any]] = []  # pairings to store after the ops
         self.steps: list[dict[str, Any]] = []
         self.drop_tasks: list[str] = []
         self.drop_steps: list[str] = []
         self.created_local: set[str] = set()  # tasks this round creates in Do-able
+        self.sent_new: list[dict[str, Any]] = []  # pairings of tasks this round created in To Do
         self.failed: set[str] = set()  # ids of objects whose op was not applied
         self.failed_owners: set[str] = set()
         self.remote_deletes: list[tuple[str, str]] = []  # (task_id, remote_id), done after the ops
@@ -456,7 +458,8 @@ class MsSync:
         """Apply the round's local ops; remember the revision each op produced for its task."""
         for start in range(0, len(rnd.ops), MAX_OPS):
             ops = rnd.ops[start : start + MAX_OPS]
-            result = await self.store.async_write(Database.mutate, user_id, str(uuid.uuid4()), ops)
+            result = await self.store.async_write(Database.ms_mutate, user_id, str(uuid.uuid4()), ops)
+            rnd.batches.append((result["from_rev"], result["rev"]))
             for op, owner, res in zip(ops, rnd.owners[start : start + MAX_OPS], result["results"], strict=False):
                 rev = res.get("rev")
                 if isinstance(rev, int):
@@ -620,11 +623,15 @@ class MsSync:
         lst = await self.store.async_run(Database.get_list, list_id)
         ctx.shopping = bool(lst and lst.get("kind") == "shopping")
 
-        ctx.take_remote_deletes(removed)
-        await ctx.take_remote_changes(changed)
-        free = await ctx.take_new_remote(changed)
-        await ctx.push_local_changes()
-        await ctx.push_new_local(free)
+        try:
+            ctx.take_remote_deletes(removed)
+            await ctx.take_remote_changes(changed)
+            free = await ctx.take_new_remote(changed)
+            await ctx.push_local_changes()
+            await ctx.push_new_local(free)
+        except Exception:
+            await self._save_sent_new(user_id, rnd)
+            raise
 
         await self._mutate(user_id, rnd)
         await self._save_pairs(user_id, rnd)
@@ -649,6 +656,19 @@ class MsSync:
         )
         return problem
 
+    async def _save_sent_new(self, user_id: str, rnd: _Round) -> None:
+        """A round that fails halfway still keeps the pairings of tasks it already created in To Do.
+
+        They need nothing applied in Do-able. Unpaired, the next round would take each for a new
+        task from To Do: paired again by title if still there, but brought back as a copy if it
+        was deleted (or completed) in Do-able meanwhile.
+        """
+        if not rnd.sent_new:
+            return
+        ids = {p["task_id"] for p in rnd.sent_new}
+        steps = [s for s in rnd.steps if s["task_id"] in ids]
+        await self.store.async_run(Database.ms_save_pairs, user_id, rnd.sent_new, steps, [], [])
+
     async def _save_pairs(self, user_id: str, rnd: _Round) -> None:
         """Keep only pairings whose changes were applied in Do-able.
 
@@ -656,12 +676,19 @@ class MsSync:
         deleted in Do-able.
         """
         lost = {tid for tid in rnd.created_local if tid in rnd.failed}
-        pairs = []
-        for p in rnd.tasks:
-            if p["task_id"] in lost or (p["task_id"] in rnd.failed_owners and p["task_id"] not in rnd.created_local):
-                continue
-            p["synced_rev"] = max(p["synced_rev"], rnd.revs.get(p["task_id"], 0))
-            pairs.append(p)
+        pairs = [
+            p for p in rnd.tasks
+            if p["task_id"] not in lost and (p["task_id"] not in rnd.failed_owners or p["task_id"] in rnd.created_local)
+        ]
+        # A task this round changed is synced up to that change, unless someone else changed it
+        # too after the round read it: then that edit must still go to To Do next round.
+        since = {p["task_id"]: p["synced_rev"] for p in pairs if rnd.revs.get(p["task_id"], 0) > p["synced_rev"]}
+        edited = (
+            await self.store.async_run(Database.ms_edited_meanwhile, user_id, since, rnd.batches) if since else set()
+        )
+        for p in pairs:
+            if p["task_id"] not in edited:
+                p["synced_rev"] = max(p["synced_rev"], rnd.revs.get(p["task_id"], 0))
         steps = [s for s in rnd.steps if s["task_id"] not in lost and s["step_id"] not in rnd.failed]
         await self.store.async_run(Database.ms_save_pairs, user_id, pairs, steps, rnd.drop_tasks, rnd.drop_steps)
 
@@ -1138,7 +1165,9 @@ class _ListContext:
             step = msgraph.step_from_local(s)
             item = await self.client.request("POST", url, msgraph.step_to_remote(step))
             self.rnd.steps.append({"step_id": s["id"], "task_id": t["id"], "remote_id": item["id"], "snapshot": step})
-        self.rnd.tasks.append({
+        pair = {
             "task_id": t["id"], "list_id": self.list_id, "remote_id": created["id"],
             "synced_rev": t["sync_rev"], "snapshot": fields,
-        })
+        }
+        self.rnd.tasks.append(pair)
+        self.rnd.sent_new.append(pair)

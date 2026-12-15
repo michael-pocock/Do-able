@@ -233,6 +233,29 @@ class MsTables:
                 step_maps[r["step_id"]] = dict(r) | {"snapshot": json.loads(r["snapshot"])}
         return {"tasks": tasks, "steps": steps, "maps": maps, "step_maps": step_maps}
 
+    def ms_mutate(self, user_id: str, client_id: str, ops: list[dict[str, Any]]) -> dict[str, Any]:
+        """mutate for a sync round, which also says which revisions the batch made: above from_rev, up to rev."""
+        start = self.rev  # type: ignore[attr-defined]
+        return self.mutate(user_id, client_id, ops) | {"from_rev": start}  # type: ignore[attr-defined]
+
+    def ms_edited_meanwhile(self, user_id: str, since: dict[str, int], ours: list[tuple[int, int]]) -> set[str]:
+        """Tasks changed after since[task] by anything but the round's own batches (ours: (after, up to)).
+
+        A change counts as sync_rev counts it: the task, its steps, or the person's reminder.
+        """
+        edited: set[str] = set()
+        for task_id, after in since.items():
+            revs = self.conn.execute(
+                "SELECT rev FROM changes WHERE rev > :after AND ("
+                " (entity = 'tasks' AND entity_id = :task)"
+                " OR (entity = 'steps' AND entity_id IN (SELECT id FROM steps WHERE task_id = :task))"
+                " OR (entity = 'reminders' AND entity_id = :task AND scope_user = :user))",
+                {"after": after, "task": task_id, "user": user_id},
+            )
+            if any(not any(lo < r[0] <= hi for lo, hi in ours) for r in revs):
+                edited.add(task_id)
+        return edited
+
     def ms_save_pairs(
         self,
         user_id: str,
