@@ -2,6 +2,7 @@ package com.michaelp.doable.ui.tasks
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -36,8 +37,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.filter
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -239,9 +238,12 @@ fun TaskListScreen(
 
     fun deleteWithUndo(ids: List<String>) {
         vm.deleteTasks(ids)
+        // Undo is for this delete only. A snackbar with an action otherwise stays until tapped,
+        // so the next delete's waited behind it and Undo brought back an older deleted task.
+        snackbar.currentSnackbarData?.dismiss()
         scope.launch {
             val text = if (ids.size == 1) "Task deleted" else "${ids.size} tasks deleted"
-            if (snackbar.showSnackbar(text, actionLabel = "Undo") == SnackbarResult.ActionPerformed) {
+            if (snackbar.showSnackbar(text, actionLabel = "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) {
                 vm.restoreTasks(ids)
             }
         }
@@ -712,26 +714,22 @@ private fun TaskCard(
     var gone by remember(task.id) { mutableStateOf(false) }
     // Swiped all the way, once per swipe whatever recomposes. Completing slides the row back in,
     // since it stays (in the Completed section, or back among the open ones); deleting removes it.
-    LaunchedEffect(swipeState) {
-        snapshotFlow { swipeState.currentValue }
-            .filter { it != SwipeToDismissBoxValue.Settled }
-            .collect { value ->
-                val action = if (value == SwipeToDismissBoxValue.StartToEnd) actions.first else actions.second
-                when (action) {
-                    SwipeAction.COMPLETE -> {
-                        vm.setCompleted(latest)
-                        swipeState.reset()
-                    }
-                    SwipeAction.DELETE -> {
-                        // Hide the row until the list drops it, and settle at once: the saved state
-                        // must not come back swiped if Undo brings the task back.
-                        gone = true
-                        swipeState.snapTo(SwipeToDismissBoxValue.Settled)
-                        delete(latest.id)
-                    }
-                    null -> swipeState.reset()
-                }
+    OnSwiped(swipeState) { value ->
+        val action = if (value == SwipeToDismissBoxValue.StartToEnd) actions.first else actions.second
+        when (action) {
+            SwipeAction.COMPLETE -> {
+                vm.setCompleted(latest)
+                swipeState.reset()
             }
+            SwipeAction.DELETE -> {
+                // Hide the row until the list drops it, and settle at once: the saved state
+                // must not come back swiped if Undo brings the task back.
+                gone = true
+                swipeState.snapTo(SwipeToDismissBoxValue.Settled)
+                delete(latest.id)
+            }
+            null -> swipeState.reset()
+        }
     }
     if (gone) return
     SwipeToDismissBox(
