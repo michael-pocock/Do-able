@@ -41,6 +41,7 @@ class FakeGraph:
         self.gate: asyncio.Event | None = None  # when set, reads wait for it (a round in progress)
         self.shift_repeat_due = False  # like Graph, move a new repeating task's local-time due a day on
         self.repeat_on_complete = False  # like To Do, completing a weekly task makes its next occurrence
+        self.fail_titles: set[str] = set()  # creating tasks with these titles fails with 502
 
     def add_list(self, name: str, wellknown: str = "none", owner: bool = True) -> str:
         lid = f"L{next(self.ids)}"
@@ -108,6 +109,16 @@ class FakeGraph:
             return [dict(i) for i in self.tasks[m.group(1)][m.group(2)]["checklistItems"]], None
         raise AssertionError(url)
 
+    def _post_task(self, lid: str, body: dict[str, Any]) -> dict[str, Any]:
+        if body.get("title") in self.fail_titles:
+            raise GraphError(502, "UnknownError")
+        due = body.get("dueDateTime")
+        if self.shift_repeat_due and body.get("recurrence") and due and due["timeZone"] != "UTC":
+            day = date.fromisoformat(due["dateTime"][:10]) + timedelta(days=1)
+            body["dueDateTime"] = {**due, "dateTime": f"{day.isoformat()}T00:00:00"}
+        tid = self.add_task(lid, body.pop("title"), **body)
+        return self.tasks[lid][tid]
+
     async def request(self, method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         self.writes.append((method, url))
         body = dict(body or {})
@@ -119,12 +130,7 @@ class FakeGraph:
             return self.lists[m.group(1)]
         m = re.match(r"/me/todo/lists/(\w+)/tasks$", url)
         if m and method == "POST":
-            due = body.get("dueDateTime")
-            if self.shift_repeat_due and body.get("recurrence") and due and due["timeZone"] != "UTC":
-                day = date.fromisoformat(due["dateTime"][:10]) + timedelta(days=1)
-                body["dueDateTime"] = {**due, "dateTime": f"{day.isoformat()}T00:00:00"}
-            tid = self.add_task(m.group(1), body.pop("title"), **body)
-            return self.tasks[m.group(1)][tid]
+            return self._post_task(m.group(1), body)
         m = re.match(r"/me/todo/lists/(\w+)/tasks/(\w+)$", url)
         if m:
             lid, tid = m.groups()
@@ -1265,3 +1271,58 @@ async def test_next_occurrence_still_reaches_to_do_if_to_do_makes_none(hass, gra
     await round_(hass, user)
     open_remote = [t for t in graph.tasks[remote_inbox].values() if t["status"] != "completed"]
     assert [t["dueDateTime"]["dateTime"][:10] for t in open_remote] == ["2026-12-15"]
+
+
+async def test_task_sent_to_to_do_before_a_failed_round_stays_paired(hass, graph):
+    """Graph fails (5xx) after a new task reached To Do: deleting it in Do-able must not bring it back."""
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    inbox = await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
+    await link(hass, user)
+    await round_(hass, user)
+    eggs, milk = new_id(), new_id()
+    await write(hass, user, op("create", "task", eggs, {"list_id": inbox, "title": "Eggs"}),
+                op("create", "task", milk, {"list_id": inbox, "title": "Milk"}))
+    graph.fail_titles = {"Milk"}
+    result = await hass.data[MS_SYNC].async_sync_user(user)
+    assert result["status"] == "error"
+    assert graph.titles(remote_inbox) == ["Eggs"]  # Eggs reached To Do before the failure
+
+    graph.fail_titles = set()
+    await write(hass, user, op("delete", "task", eggs))
+    for _ in range(2):
+        await round_(hass, user)
+    assert list(await local_tasks(hass, user, inbox)) == ["Milk"]
+    assert graph.titles(remote_inbox) == ["Milk"]
+
+
+async def test_edit_made_during_a_round_still_reaches_to_do(hass, graph, monkeypatch):
+    """A change made in Do-able while a round applies a change from To Do to the same task is not skipped."""
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    remote_id = graph.add_task(remote_inbox, "Milk")
+    inbox = await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
+    await link(hass, user)
+    await round_(hass, user)
+    milk = (await local_tasks(hass, user, inbox))["Milk"]
+
+    # Completed in To Do; while the round is under way, marked important in Do-able.
+    graph.tasks[remote_inbox][remote_id].update(
+        status="completed", completedDateTime={"dateTime": "2026-12-07T09:00:00", "timeZone": "UTC"})
+    graph.touch(remote_id)
+    original = mssync.MsSync._mutate
+
+    async def edit_first(self, user_id, rnd):
+        if rnd.ops and rnd.ops[0]["entity"] == "task":
+            await write(hass, user, {**op("update", "task", milk["id"], {"important": True}), "base": {"important": False}})
+        await original(self, user_id, rnd)
+
+    monkeypatch.setattr(mssync.MsSync, "_mutate", edit_first)
+    await round_(hass, user)
+    monkeypatch.setattr(mssync.MsSync, "_mutate", original)
+    await round_(hass, user)
+    remote = graph.tasks[remote_inbox][remote_id]
+    assert remote["status"] == "completed"
+    assert remote["importance"] == "high"
+    milk = (await local_tasks(hass, user, inbox))["Milk"]
+    assert milk["important"] and milk["completed_at"] is not None
