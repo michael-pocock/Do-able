@@ -50,6 +50,19 @@ object Positions {
         return last + "1"
     }
 
-    fun before(first: String?): String =
-        if (first.isNullOrEmpty()) between(null, null) else between(null, first)
+    /**
+     * A key before [first] that stays short however many tasks are put on top (same as the
+     * integration's position_before): the first digit that can shrink without becoming '0'
+     * is decreased and the rest dropped; a '1' becomes "0z".
+     */
+    fun before(first: String?): String {
+        if (first.isNullOrEmpty()) return "V"
+        for (i in first.indices) {
+            val d = DIGITS.indexOf(first[i])
+            if (d < 0) break
+            if (d > 1) return first.substring(0, i) + DIGITS[d - 1]
+            if (d == 1) return first.substring(0, i) + "0z"
+        }
+        return "0$first" // only for a key that is not one of ours
+    }
 }

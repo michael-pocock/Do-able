@@ -188,7 +188,9 @@ fun TaskListScreen(
     val listState = rememberLazyListState()
     val drag = rememberDragReorderState(listState)
     var dragOrder by remember { mutableStateOf<List<String>?>(null) }
-    drag.canTarget = { _, target -> dragOrder?.contains(target) == true }
+    // Starred tasks stay on top: a task moves only among the ones starred the same as it.
+    val starred = allTasks.filter { it.important }.map { it.id }.toSet()
+    drag.canTarget = { dragged, target -> dragOrder?.contains(target) == true && ((dragged in starred) == (target in starred)) }
     drag.onStart = { dragOrder = tasks.filter { !it.done }.map { it.id } }
     drag.onMove = { from, to ->
         dragOrder = dragOrder?.toMutableList()?.apply {
@@ -203,7 +205,9 @@ fun TaskListScreen(
         if (order == tasks.filter { !it.done }.map { it.id }) {
             dragOrder = null
         } else {
-            vm.moveTaskTo(order.mapNotNull { id -> byId[id]?.let { id to it.position } }, key as String)
+            // Only the dragged task's own part (starred or not) is in position order.
+            val part = byId[key]?.important
+            vm.moveTaskTo(order.mapNotNull { id -> byId[id]?.takeIf { it.important == part }?.let { id to it.position } }, key as String)
         }
     }
     // Whether this list syncs with Microsoft To Do (known only when linked and connected).
@@ -617,7 +621,7 @@ val SHOPPING_SORTS = listOf(
 
 fun sortLabel(sort: String?): String? = (SORTS + SHOPPING_SORTS).firstOrNull { it.first == sort }?.second
 
-/** Sorts tasks for display; ties keep the person's own order. */
+/** Sorts tasks for display; ties keep the person's own order, in which starred tasks come first. */
 fun sortTasks(tasks: List<TaskRow>, sort: String?): List<TaskRow> = when (sort) {
     "importance" -> tasks.sortedBy { !it.important }
     "due" -> tasks.sortedWith(compareBy<TaskRow> { it.due == null }.thenBy { it.due ?: "" })
@@ -630,7 +634,7 @@ fun sortTasks(tasks: List<TaskRow>, sort: String?): List<TaskRow> = when (sort) 
             .thenByDescending { ShoppingEntry.count(it.quantity) ?: 0 }
             .thenBy { it.quantity?.lowercase() ?: "" },
     )
-    else -> tasks
+    else -> tasks.sortedBy { !it.important }
 }
 
 /** The list as plain text, for the share sheet. */

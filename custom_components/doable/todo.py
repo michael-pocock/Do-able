@@ -97,6 +97,8 @@ class DoableTodoList(TodoListEntity):
 
     async def _refresh(self) -> None:
         tasks = await self._store.async_run(Database.list_tasks, self.list_id)
+        # Starred tasks first, as in the app; otherwise the list's own order (newest on top).
+        tasks = sorted(tasks, key=lambda t: not t["important"])
         lst = await self._store.async_run(Database.get_list, self.list_id)
         self._shopping = bool(lst and lst.get("kind") == "shopping")
         self._tasks = {t["id"]: t for t in tasks}

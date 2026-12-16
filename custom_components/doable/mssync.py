@@ -25,7 +25,7 @@ from homeassistant.helpers.event import async_call_later, async_track_time_inter
 from . import msgraph, quantity
 from .db import Database, next_occurrence_id
 from .msgraph import KEEP, STEP_FIELDS, TASK_FIELDS, AuthError, GraphClient, GraphError
-from .positions import position_after
+from .positions import position_after, position_before
 from .store import DoableStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -782,7 +782,7 @@ class _ListContext:
         self.done_here: set[str] = set()  # completed in Do-able, sent to To Do now
         self.done_there: dict[str, str] = {}  # completed in To Do: title as To Do shows it -> task id
         positions = [t["position"] for t in state["tasks"].values() if t["position"]]
-        self.last_position = max(positions) if positions else None
+        self.first_position = min(positions) if positions else None
         self.tasks: dict[str, dict[str, Any]] = state["tasks"]
         self.maps: dict[str, dict[str, Any]] = state["maps"]
         self.by_remote = {m["remote_id"]: tid for tid, m in self.maps.items()}
@@ -1113,11 +1113,12 @@ class _ListContext:
         """
         next_of_repeat = task_id is not None
         task_id = task_id or str(uuid.uuid4())
-        self.last_position = position_after(self.last_position)
+        # New tasks go on top, as in the app; they come oldest first, so the newest ends on top.
+        self.first_position = position_before(self.first_position)
         values: dict[str, Any] = {
             "list_id": self.list_id,
             "title": fields["title"] or "Untitled task",
-            "position": self.last_position,
+            "position": self.first_position,
             "important": fields["important"],
         }
         if self.shopping:

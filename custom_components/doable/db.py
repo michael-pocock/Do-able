@@ -29,7 +29,7 @@ from .const import (
     ROLE_MEMBER,
     ROLE_OWNER,
 )
-from .positions import position_after
+from .positions import position_before
 from .quantity import MAX_QUANTITY
 
 # Sort keys grow when tasks are inserted between others; see positions.py.
@@ -1356,10 +1356,11 @@ class Database(MsTables):
 
     def entity_create(self, user_id: str | None, list_id: str, values: dict[str, Any]) -> str:
         values = _validate(TASK_FIELDS, values | {"list_id": list_id})
-        last = self.conn.execute(
-            "SELECT MAX(position) FROM tasks WHERE list_id = ? AND deleted = 0", (list_id,)
+        # New tasks go on top, as in the app.
+        first = self.conn.execute(
+            "SELECT MIN(position) FROM tasks WHERE list_id = ? AND deleted = 0 AND position != ''", (list_id,)
         ).fetchone()[0]
-        values.setdefault("position", position_after(last))
+        values.setdefault("position", position_before(first))
         task_id = str(uuid.uuid4())
         with self._transaction():
             self._insert_task(user_id, task_id, values)

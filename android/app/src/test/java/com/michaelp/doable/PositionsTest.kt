@@ -27,6 +27,10 @@ class PositionsTest {
             if (first != null) assertTrue("$next < $first", next < first!!)
             first = next
         }
+        assertTrue("short: $first", first!!.length <= 12)
+        assertEquals("U", Positions.before("VkrvxyzV"))
+        assertEquals("0z", Positions.before("1"))
+        assertEquals("00z", Positions.before("01"))
     }
 
     @Test

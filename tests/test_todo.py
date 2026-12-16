@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
-from .test_websocket import make_client, make_list, make_task, setup  # noqa: F401
+from .test_websocket import make_client, make_list, make_task, new_id, setup  # noqa: F401
 
 
 def _entity_id(hass: HomeAssistant, list_id: str) -> str | None:
@@ -101,3 +101,29 @@ async def test_entity_follows_rename(hass, setup, make_client):  # noqa: F811
     await anna.mutate({"op": "update", "entity": "list", "id": list_id, "values": {"name": "Food"}})
     await hass.async_block_till_done()
     assert hass.states.get(entity_id).attributes["friendly_name"] == "Food"
+
+
+async def test_new_items_on_top_and_starred_first(hass, setup, make_client):  # noqa: F811
+    anna = await make_client("Anna")
+    ben = await make_client("Ben")
+    list_id = await make_list(anna)
+    for title, position, important in (("Bread", "V", True), ("Milk", "W", False)):
+        (res,) = await anna.mutate({
+            "op": "create", "entity": "task", "id": new_id(),
+            "values": {"list_id": list_id, "title": title, "position": position, "important": important},
+        })
+        assert res["status"] == "applied", res
+    await _expose(anna, ben, list_id)
+    await hass.async_block_till_done()
+    entity_id = _entity_id(hass, list_id)
+
+    await hass.services.async_call("todo", "add_item", {"item": "Eggs"}, target={"entity_id": entity_id}, blocking=True)
+    await hass.async_block_till_done()
+    boot = await anna.ok("doable/bootstrap")
+    position = {t["title"]: t["position"] for t in boot["tasks"]}
+    assert position["Eggs"] < position["Bread"]  # added on top
+    items = await hass.services.async_call(
+        "todo", "get_items", {}, target={"entity_id": entity_id}, blocking=True, return_response=True
+    )
+    # Starred first, then the rest with the newest on top.
+    assert [i["summary"] for i in items[entity_id]["items"]] == ["Bread", "Eggs", "Milk"]

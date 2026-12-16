@@ -138,11 +138,11 @@ class SyncApplyTest {
         val t2 = repo.addTask("L1", "Bread")
         val t3 = repo.addTask("L1", "Eggs")
         suspend fun positions() = db.dao().tasksOfList("L1").map { it.id }
-        assertEquals(listOf("T1", t2, t3), positions())
-        // Eggs dragged to the top.
-        val order = listOf(t3, "T1", t2).map { id -> id to db.dao().task(id)!!.position }
-        repo.moveTaskTo(order, t3)
-        assertEquals(listOf(t3, "T1", t2), positions())
+        assertEquals(listOf(t3, t2, "T1"), positions()) // new tasks go on top
+        // Milk dragged to the top.
+        val order = listOf("T1", t3, t2).map { id -> id to db.dao().task(id)!!.position }
+        repo.moveTaskTo(order, "T1")
+        assertEquals(listOf("T1", t3, t2), positions())
 
         repo.updateList("L1", "Food", "🛒", "green")
         val list = db.dao().list("L1")!!
@@ -150,8 +150,8 @@ class SyncApplyTest {
 
         val copy = repo.duplicateList("L1")!!
         assertEquals("Food copy", db.dao().list(copy)!!.name)
-        assertEquals(listOf("Eggs", "Milk", "Bread"), db.dao().tasksOfList(copy).map { it.title })
-        assertEquals(listOf("Oat"), db.dao().stepsOfTask(db.dao().tasksOfList(copy)[1].id).map { it.title })
+        assertEquals(listOf("Milk", "Eggs", "Bread"), db.dao().tasksOfList(copy).map { it.title })
+        assertEquals(listOf("Oat"), db.dao().stepsOfTask(db.dao().tasksOfList(copy)[0].id).map { it.title })
 
         repo.setSort("L1", "alpha")
         assertEquals("alpha", db.dao().listPref("L1")?.sort)
