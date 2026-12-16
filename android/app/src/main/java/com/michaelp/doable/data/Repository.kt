@@ -288,7 +288,8 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
     ): String {
         val id = UUID.randomUUID().toString()
         db.withTransaction {
-            val position = Positions.after(dao.lastTaskPosition(listId))
+            // New tasks go on top of the list.
+            val position = Positions.before(dao.firstTaskPosition(listId))
             val task = TaskEntity(
                 id = id, listId = listId, title = title, important = important, due = due,
                 position = position, createdAt = now(), createdBy = userId(), quantity = quantity,

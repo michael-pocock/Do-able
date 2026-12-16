@@ -1,4 +1,4 @@
-"""Sort keys for appending, the same as the app's Positions.after."""
+"""Sort keys for appending and prepending, the same as the app's Positions.after and before."""
 
 from __future__ import annotations
 
@@ -23,3 +23,23 @@ def position_after(last: str | None) -> str:
         if d < 0:
             break
     return lo + "1"
+
+
+def position_before(first: str | None) -> str:
+    """A key that sorts before `first` and stays short however many tasks are put on top.
+
+    The mirror of position_after: the first digit that can shrink without becoming '0' is
+    decreased and the rest dropped; a '1' becomes '0z'. Keys only get longer after about
+    61 additions per digit, and never end in '0'.
+    """
+    if not first:
+        return "V"
+    for i, ch in enumerate(first):
+        d = DIGITS.find(ch)
+        if d < 0:
+            break
+        if d > 1:
+            return first[:i] + DIGITS[d - 1]
+        if d == 1:
+            return first[:i] + "0z"
+    return "0" + first  # only for a key that is not one of ours

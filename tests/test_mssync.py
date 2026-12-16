@@ -1326,3 +1326,18 @@ async def test_edit_made_during_a_round_still_reaches_to_do(hass, graph, monkeyp
     assert remote["importance"] == "high"
     milk = (await local_tasks(hass, user, inbox))["Milk"]
     assert milk["important"] and milk["completed_at"] is not None
+
+
+def test_positions_before_stay_short():
+    from custom_components.doable.positions import position_before
+
+    first = None
+    for _ in range(2000):
+        nxt = position_before(first)
+        assert first is None or nxt < first
+        assert not nxt.endswith("0")
+        first = nxt
+    assert len(first) <= 40  # 2000 tasks put on top
+    assert position_before("VkrvxyzV") == "U"
+    assert position_before("1") == "0z"
+    assert position_before("01") == "00z"

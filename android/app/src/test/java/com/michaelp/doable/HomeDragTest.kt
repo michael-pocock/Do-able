@@ -104,7 +104,7 @@ class HomeDragTest {
     @Test
     fun sortingKeepsOwnOrderForTies() {
         val tasks = listOf(task("1", "b"), task("2", "A", important = true, due = "2026-03-01"), task("3", "c", due = "2026-02-01"))
-        assertEquals(listOf("1", "2", "3"), sortTasks(tasks, null).map { it.id })
+        assertEquals(listOf("2", "1", "3"), sortTasks(tasks, null).map { it.id }) // starred first
         assertEquals(listOf("2", "1", "3"), sortTasks(tasks, "importance").map { it.id })
         assertEquals(listOf("3", "2", "1"), sortTasks(tasks, "due").map { it.id })
         assertEquals(listOf("2", "1", "3"), sortTasks(tasks, "alpha").map { it.id })
