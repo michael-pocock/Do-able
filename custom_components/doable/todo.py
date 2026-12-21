@@ -120,10 +120,13 @@ class DoableTodoList(TodoListEntity):
         values: dict[str, Any] = {}
         shown = quantity.join(current["title"], current.get("quantity")) if current else None
         if item.summary is not None and item.summary != shown:
-            # The item shows "Title (quantity)": read the quantity back out in shopping lists and
-            # for a task that has one. An unchanged summary leaves title and quantity alone.
+            # Shopping lists read a quantity as someone types or says it ("eggs 3", "two milk").
+            # Another task that has one shows "Title (quantity)", so read that back out.
+            # An unchanged summary leaves title and quantity alone.
             values["title"] = item.summary
-            if self._shopping or (current and current.get("quantity")):
+            if self._shopping:
+                values["title"], values["quantity"] = quantity.parse(item.summary)
+            elif current and current.get("quantity"):
                 values["title"], values["quantity"] = quantity.split(item.summary)
         if item.status is not None:
             values["completed_at"] = (
