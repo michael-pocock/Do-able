@@ -347,7 +347,20 @@ fun TaskListScreen(
                                     vm.setSort(null)
                                     scope.launch { snackbar.showSnackbar("Hold a task and drag it to move it.") }
                                 }
-                                MenuItem("Send a copy") { menu = false; sendCopy(context, title, tasks) }
+                                MenuItem("Send a copy") {
+                                    menu = false
+                                    if (tasks.any { !it.done }) {
+                                        sendCopy(context, title, listAsText(title, tasks))
+                                    } else {
+                                        scope.launch { snackbar.showSnackbar("No open tasks to send.") }
+                                    }
+                                }
+                                if (tasks.any { it.done }) {
+                                    MenuItem("Send a copy with completed") {
+                                        menu = false
+                                        sendCopy(context, title, listAsText(title, tasks, withCompleted = true))
+                                    }
+                                }
                                 MenuItem("Recycle bin") { menu = false; openBin(listId!!) }
                                 if (!isInbox) {
                                     MenuItem("Duplicate list") {
@@ -637,23 +650,23 @@ fun sortTasks(tasks: List<TaskRow>, sort: String?): List<TaskRow> = when (sort) 
     else -> tasks.sortedBy { !it.important }
 }
 
-/** The list as plain text, for the share sheet. */
-fun listAsText(title: String, tasks: List<TaskRow>): String = buildString {
+/** The list as plain text, for the share sheet: open tasks only, unless [withCompleted]. */
+fun listAsText(title: String, tasks: List<TaskRow>, withCompleted: Boolean = false): String = buildString {
     append(title)
     fun line(t: TaskRow) = t.title + (t.quantity?.let { " ($it)" } ?: "")
     tasks.filter { !it.done }.forEach { append("\n◯ ").append(line(it)) }
     val done = tasks.filter { it.done }
-    if (done.isNotEmpty()) {
+    if (withCompleted && done.isNotEmpty()) {
         append("\n\nCompleted")
         done.forEach { append("\n✓ ").append(line(it)) }
     }
 }
 
-private fun sendCopy(context: android.content.Context, title: String, tasks: List<TaskRow>) {
+private fun sendCopy(context: android.content.Context, title: String, text: String) {
     val send = android.content.Intent(android.content.Intent.ACTION_SEND)
         .setType("text/plain")
         .putExtra(android.content.Intent.EXTRA_SUBJECT, title)
-        .putExtra(android.content.Intent.EXTRA_TEXT, listAsText(title, tasks))
+        .putExtra(android.content.Intent.EXTRA_TEXT, text)
     context.startActivity(android.content.Intent.createChooser(send, "Send a copy"))
 }
 

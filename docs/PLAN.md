@@ -63,7 +63,7 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Platform | Works offline, syncs later | Local database plus change queue (outbox) | 1 |
 | Platform | Home screen widget | Glance widget per list or smart list | 2 |
 | Platform | Dark mode | Material 3 dynamic colour | 1 |
-| Platform | Print or email a list | Android share sheet as text | 3 |
+| Platform | Print or email a list | Android share sheet as text: open tasks only ("Send a copy"); "Send a copy with completed" adds the completed ones | 3 |
 | Platform | Outlook flagged email | Dropped | None |
 
 ## List kinds
