@@ -47,7 +47,8 @@ data class ListRow(
     val kind: String = ListKinds.TASKS,
 )
 
-data class Suggestion(val title: String, val quantity: String?, @ColumnInfo(name = "last_added") val lastAdded: String?)
+/** [sortKey] is "1" for the current list or "0" for another, then when the item was added; highest first. */
+data class Suggestion(val title: String, val quantity: String?, @ColumnInfo(name = "sort_key") val sortKey: String)
 
 /** A reminder of mine that should ring: on an open task in a live list. */
 data class ReminderAlarm(
@@ -133,11 +134,14 @@ interface DoableDao {
     fun search(pattern: String, today: String): Flow<List<TaskRow>>
 
     @Query(
-        "SELECT t.title AS title, t.quantity AS quantity, MAX(t.created_at) AS last_added FROM tasks t " +
-            "JOIN lists l ON l.id = t.list_id WHERE l.kind = 'shopping' AND t.title LIKE :pattern ESCAPE '\\' " +
-            "GROUP BY lower(t.title) ORDER BY last_added DESC LIMIT 4",
+        // SQLite takes title and quantity from the row with the MAX, so this list's own quantity wins too.
+        "SELECT t.title AS title, t.quantity AS quantity, " +
+            "MAX((t.list_id = :listId) || COALESCE(t.created_at, '')) AS sort_key FROM tasks t " +
+            "JOIN lists l ON l.id = t.list_id AND l.deleted = 0 " +
+            "WHERE t.deleted = 0 AND l.kind = 'shopping' AND t.title LIKE :pattern ESCAPE '\\' " +
+            "GROUP BY lower(t.title) ORDER BY sort_key DESC LIMIT 4",
     )
-    suspend fun shoppingSuggestions(pattern: String): List<Suggestion>
+    suspend fun shoppingSuggestions(listId: String, pattern: String): List<Suggestion>
 
     @Query("SELECT * FROM tasks WHERE id = :id AND deleted = 0")
     fun observeTask(id: String): Flow<TaskEntity?>

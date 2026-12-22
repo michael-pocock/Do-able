@@ -174,7 +174,7 @@ class TaskListViewModel(
         }
     }
 
-    suspend fun shoppingSuggestions(prefix: String) = repo.shoppingSuggestions(prefix)
+    suspend fun shoppingSuggestions(prefix: String) = listId?.let { repo.shoppingSuggestions(it, prefix) }.orEmpty()
 
     fun setCompleted(task: TaskRow) = app.launchIo { repo.setCompleted(task.id, !task.done) }
     fun toggleImportant(task: TaskRow) = app.launchIo { repo.setImportant(task.id, !task.important) }
