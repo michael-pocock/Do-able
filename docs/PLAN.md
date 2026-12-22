@@ -38,7 +38,7 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Tasks | Promote a step to a task | Server command | 3 |
 | Tasks | Notes | `notes` (plain text, links clickable) | 1 |
 | Tasks | Categories (coloured tags) | Shared category set per household | 2 |
-| Shopping | Shopping lists: items with a quantity ("16 oz", "2"), + and − for whole-number amounts, keeping any unit ("1 gal" -> "2 gal"), "Purchased" section (ticked items, which also feed autofill), sort by quantity (most first) instead of due date or My Day, quick entry ("milk 2", "2 milk", "milk x2", "16 oz milk", "ground beef 2lbs", "two milk"; numbers that belong to the name, as in "diapers size 3", stay there) and autofill from items bought before | `lists.kind` = `shopping`, `tasks.quantity` (free text, up to 32 characters); schema 6. Due date, reminder, repeat, My Day and steps are hidden (kept, not deleted). The Tasks list is always a task list | 1 |
+| Shopping | Shopping lists: items with a quantity ("16 oz", "2"), + and − for whole-number amounts, keeping any unit ("1 gal" -> "2 gal"), "Purchased" section (ticked items, which also feed autofill), sort by quantity (most first) instead of due date or My Day, quick entry ("milk 2", "2 milk", "milk x2", "16 oz milk", "ground beef 2lbs", "two milk"; numbers that belong to the name, as in "diapers size 3", stay there) and autofill from items added before (up to four: this list's own first, most recent first, then those of other shopping lists; deleted items are left out) | `lists.kind` = `shopping`, `tasks.quantity` (free text, up to 32 characters); schema 6. Due date, reminder, repeat, My Day and steps are hidden (kept, not deleted). The Tasks list is always a task list | 1 |
 | Lists | List settings (from the list menu): type (Tasks or Shopping), Sync with Microsoft To Do, and Remove duplicate completed items | `lists.dedup_done` (schema 7). When on, the server keeps only the latest completed task of each name (case and spacing ignored; quantity is a separate field so it never matters) and moves the rest to the recycle bin; it runs when the setting is switched on and whenever a task is completed or moved in. Open tasks are never touched. Completed tasks don't count toward To Do sync's 20-delete safety limit | 1 |
 | Shopping | Aisle grouping, in the shop's walking order | Later; only for native lists that don't sync with To Do | 3 |
 | Tasks | File attachments (To Do: up to 25 MB) | Stored under `/config/doable/files/`, 25 MB limit | 3 |
@@ -63,7 +63,7 @@ Phase 1 replaces daily use, phase 2 reaches parity, phase 3 adds extras. Outlook
 | Platform | Works offline, syncs later | Local database plus change queue (outbox) | 1 |
 | Platform | Home screen widget | Glance widget per list or smart list | 2 |
 | Platform | Dark mode | Material 3 dynamic colour | 1 |
-| Platform | Print or email a list | Android share sheet as text | 3 |
+| Platform | Print or email a list | Android share sheet as text: open tasks only ("Send a copy"); "Send a copy with completed" adds the completed ones | 3 |
 | Platform | Outlook flagged email | Dropped | None |
 
 ## List kinds

@@ -44,8 +44,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -347,7 +349,20 @@ fun TaskListScreen(
                                     vm.setSort(null)
                                     scope.launch { snackbar.showSnackbar("Hold a task and drag it to move it.") }
                                 }
-                                MenuItem("Send a copy") { menu = false; sendCopy(context, title, tasks) }
+                                MenuItem("Send a copy") {
+                                    menu = false
+                                    if (tasks.any { !it.done }) {
+                                        sendCopy(context, title, listAsText(title, tasks))
+                                    } else {
+                                        scope.launch { snackbar.showSnackbar("No open tasks to send.") }
+                                    }
+                                }
+                                if (tasks.any { it.done }) {
+                                    MenuItem("Send a copy with completed") {
+                                        menu = false
+                                        sendCopy(context, title, listAsText(title, tasks, withCompleted = true))
+                                    }
+                                }
                                 MenuItem("Recycle bin") { menu = false; openBin(listId!!) }
                                 if (!isInbox) {
                                     MenuItem("Duplicate list") {
@@ -637,23 +652,23 @@ fun sortTasks(tasks: List<TaskRow>, sort: String?): List<TaskRow> = when (sort) 
     else -> tasks.sortedBy { !it.important }
 }
 
-/** The list as plain text, for the share sheet. */
-fun listAsText(title: String, tasks: List<TaskRow>): String = buildString {
+/** The list as plain text, for the share sheet: open tasks only, unless [withCompleted]. */
+fun listAsText(title: String, tasks: List<TaskRow>, withCompleted: Boolean = false): String = buildString {
     append(title)
     fun line(t: TaskRow) = t.title + (t.quantity?.let { " ($it)" } ?: "")
     tasks.filter { !it.done }.forEach { append("\n◯ ").append(line(it)) }
     val done = tasks.filter { it.done }
-    if (done.isNotEmpty()) {
+    if (withCompleted && done.isNotEmpty()) {
         append("\n\nCompleted")
         done.forEach { append("\n✓ ").append(line(it)) }
     }
 }
 
-private fun sendCopy(context: android.content.Context, title: String, tasks: List<TaskRow>) {
+private fun sendCopy(context: android.content.Context, title: String, text: String) {
     val send = android.content.Intent(android.content.Intent.ACTION_SEND)
         .setType("text/plain")
         .putExtra(android.content.Intent.EXTRA_SUBJECT, title)
-        .putExtra(android.content.Intent.EXTRA_TEXT, listAsText(title, tasks))
+        .putExtra(android.content.Intent.EXTRA_TEXT, text)
     context.startActivity(android.content.Intent.createChooser(send, "Send a copy"))
 }
 
@@ -847,13 +862,16 @@ private fun QuantityTag(vm: TaskListViewModel, task: TaskRow) {
 }
 
 @Composable
-private fun AddTaskBar(
+internal fun AddTaskBar(
     tint: Color,
     shopping: Boolean = false,
     suggest: suspend (String) -> List<Pair<String, String?>> = { emptyList() },
     onAdd: (String, String?) -> Unit,
 ) {
-    var text by rememberSaveable { mutableStateOf("") }
+    // A field state rather than a String: clearing it empties what the keyboard edits at once, so a
+    // late autocorrect cannot bring the added text back.
+    val field = rememberTextFieldState()
+    val text = field.text.toString()
     var suggestions by remember { mutableStateOf<List<Pair<String, String?>>>(emptyList()) }
     LaunchedEffect(text, shopping) {
         suggestions = if (shopping && text.isNotBlank()) {
@@ -862,8 +880,10 @@ private fun AddTaskBar(
         } else emptyList()
     }
     fun submit() {
-        if (text.isNotBlank()) onAdd(text.trim(), null)
-        text = ""
+        // Read now, not at the last recomposition: the keyboard may have just changed the text.
+        val typed = field.text.toString()
+        if (typed.isNotBlank()) onAdd(typed.trim(), null)
+        field.clearText()
     }
     Surface(color = tint) {
       // Edge to edge: keep the field above the navigation bar (gestures or buttons) and the keyboard,
@@ -880,9 +900,9 @@ private fun AddTaskBar(
                         shape = RoundedCornerShape(16.dp),
                         tonalElevation = 3.dp,
                         modifier = Modifier.clickable {
-                            val typed = ShoppingEntry.parse(text).second
+                            val typed = ShoppingEntry.parse(field.text.toString()).second
                             onAdd(name, typed ?: qty)
-                            text = ""
+                            field.clearText()
                         },
                     ) {
                         Text(
@@ -899,13 +919,12 @@ private fun AddTaskBar(
             modifier = Modifier.fillMaxWidth().padding(12.dp).padding(bottom = 8.dp),
         ) {
             TextField(
-                value = text,
-                onValueChange = { text = it },
+                state = field,
                 leadingIcon = { Icon(Icons.Filled.Add, null, tint = DoableColors.Accent) },
                 placeholder = { Text(if (shopping) "Add an item, e.g. milk 2" else "Add a task") },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submit() }),
+                onKeyboardAction = { submit() },
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent,
                     unfocusedContainerColor = Color.Transparent,
