@@ -847,7 +847,7 @@ private fun QuantityTag(vm: TaskListViewModel, task: TaskRow) {
 }
 
 @Composable
-private fun AddTaskBar(
+internal fun AddTaskBar(
     tint: Color,
     shopping: Boolean = false,
     suggest: suspend (String) -> List<Pair<String, String?>> = { emptyList() },

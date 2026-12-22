@@ -323,7 +323,7 @@ private fun StepRow(vm: TaskDetailViewModel, step: StepEntity) {
 }
 
 @Composable
-private fun AddStepField(onAdd: (String) -> Unit) {
+internal fun AddStepField(onAdd: (String) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     TextField(
         value = text,
