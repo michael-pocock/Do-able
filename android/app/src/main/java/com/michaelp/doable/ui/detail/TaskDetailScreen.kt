@@ -19,6 +19,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -324,18 +327,19 @@ private fun StepRow(vm: TaskDetailViewModel, step: StepEntity) {
 
 @Composable
 internal fun AddStepField(onAdd: (String) -> Unit) {
-    var text by rememberSaveable { mutableStateOf("") }
+    // A field state rather than a String, so a late keyboard edit cannot bring the added text back.
+    val field = rememberTextFieldState()
     TextField(
-        value = text,
-        onValueChange = { text = it },
+        state = field,
         leadingIcon = { Icon(Icons.Filled.Add, null, tint = DoableColors.Accent) },
-        placeholder = { Text(if (text.isEmpty()) "Add step" else "Next step") },
-        singleLine = true,
+        placeholder = { Text(if (field.text.isEmpty()) "Add step" else "Next step") },
+        lineLimits = TextFieldLineLimits.SingleLine,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = {
-            if (text.isNotBlank()) onAdd(text.trim())
-            text = ""
-        }),
+        onKeyboardAction = {
+            val typed = field.text.toString()
+            if (typed.isNotBlank()) onAdd(typed.trim())
+            field.clearText()
+        },
         colors = transparentColors(),
         modifier = Modifier.fillMaxWidth(),
     )

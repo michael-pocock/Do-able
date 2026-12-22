@@ -44,8 +44,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -866,7 +868,10 @@ internal fun AddTaskBar(
     suggest: suspend (String) -> List<Pair<String, String?>> = { emptyList() },
     onAdd: (String, String?) -> Unit,
 ) {
-    var text by rememberSaveable { mutableStateOf("") }
+    // A field state rather than a String: clearing it empties what the keyboard edits at once, so a
+    // late autocorrect cannot bring the added text back.
+    val field = rememberTextFieldState()
+    val text = field.text.toString()
     var suggestions by remember { mutableStateOf<List<Pair<String, String?>>>(emptyList()) }
     LaunchedEffect(text, shopping) {
         suggestions = if (shopping && text.isNotBlank()) {
@@ -875,8 +880,10 @@ internal fun AddTaskBar(
         } else emptyList()
     }
     fun submit() {
-        if (text.isNotBlank()) onAdd(text.trim(), null)
-        text = ""
+        // Read now, not at the last recomposition: the keyboard may have just changed the text.
+        val typed = field.text.toString()
+        if (typed.isNotBlank()) onAdd(typed.trim(), null)
+        field.clearText()
     }
     Surface(color = tint) {
       // Edge to edge: keep the field above the navigation bar (gestures or buttons) and the keyboard,
@@ -893,9 +900,9 @@ internal fun AddTaskBar(
                         shape = RoundedCornerShape(16.dp),
                         tonalElevation = 3.dp,
                         modifier = Modifier.clickable {
-                            val typed = ShoppingEntry.parse(text).second
+                            val typed = ShoppingEntry.parse(field.text.toString()).second
                             onAdd(name, typed ?: qty)
-                            text = ""
+                            field.clearText()
                         },
                     ) {
                         Text(
@@ -912,13 +919,12 @@ internal fun AddTaskBar(
             modifier = Modifier.fillMaxWidth().padding(12.dp).padding(bottom = 8.dp),
         ) {
             TextField(
-                value = text,
-                onValueChange = { text = it },
+                state = field,
                 leadingIcon = { Icon(Icons.Filled.Add, null, tint = DoableColors.Accent) },
                 placeholder = { Text(if (shopping) "Add an item, e.g. milk 2" else "Add a task") },
-                singleLine = true,
+                lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submit() }),
+                onKeyboardAction = { submit() },
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent,
                     unfocusedContainerColor = Color.Transparent,
