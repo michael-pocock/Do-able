@@ -202,7 +202,10 @@ class MsTables:
     # -- tasks ----------------------------------------------------------------
 
     def ms_list_state(self, user_id: str, list_id: str) -> dict[str, Any]:
-        """Tasks of a list as sync sees them: in the list now, or paired with it at the last round."""
+        """Tasks of a list as sync sees them: in the list now, or paired with it at the last round.
+
+        "elsewhere" holds tasks in the list now that are still paired with another list (just moved).
+        """
         params = {"user": user_id, "list": list_id}
         rows = self.conn.execute(
             f"SELECT t.*, {SYNC_REV} AS sync_rev,"
@@ -231,7 +234,25 @@ class MsTables:
                 f"SELECT * FROM ms_steps WHERE user_id = ? AND task_id IN ({marks})", [user_id, *chunk]
             ):
                 step_maps[r["step_id"]] = dict(r) | {"snapshot": json.loads(r["snapshot"])}
-        return {"tasks": tasks, "steps": steps, "maps": maps, "step_maps": step_maps}
+        elsewhere = {
+            r[0] for r in self.conn.execute(
+                "SELECT m.task_id FROM ms_tasks m JOIN tasks t ON t.id = m.task_id"
+                " WHERE m.user_id = ? AND t.list_id = ? AND m.list_id != t.list_id", (user_id, list_id)
+            )
+        }
+        return {"tasks": tasks, "steps": steps, "maps": maps, "step_maps": step_maps, "elsewhere": elsewhere}
+
+    def ms_deleted_at(self, task_ids: list[str]) -> dict[str, str]:
+        """When each of these tasks was last deleted, if that is still in the changes log."""
+        out: dict[str, str] = {}
+        for start in range(0, len(task_ids), 500):
+            chunk = task_ids[start : start + 500]
+            marks = ",".join("?" * len(chunk))
+            out.update(tuple(r) for r in self.conn.execute(
+                "SELECT entity_id, MAX(at) FROM changes WHERE entity = 'tasks' AND op = 'delete'"
+                f" AND entity_id IN ({marks}) GROUP BY entity_id", chunk,
+            ))
+        return out
 
     def ms_mutate(self, user_id: str, client_id: str, ops: list[dict[str, Any]]) -> dict[str, Any]:
         """mutate for a sync round, which also says which revisions the batch made: above from_rev, up to rev."""
