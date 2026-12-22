@@ -101,12 +101,12 @@ class Repository(private val db: AppDatabase, private val onQueued: () -> Unit) 
         queue(SyncEntity.LIST, SyncOp.UPDATE, id, mapOf("dedup_done" to JsonPrimitive(on)), mapOf("dedup_done" to JsonPrimitive(current.dedupDone)))
     }
 
-    /** Items bought before in my shopping lists, for quick typing: the latest quantity of each name. */
-    suspend fun shoppingSuggestions(prefix: String): List<Pair<String, String?>> {
+    /** Items added before, for quick typing: those of this list first, then of my other shopping lists. */
+    suspend fun shoppingSuggestions(listId: String, prefix: String): List<Pair<String, String?>> {
         val p = prefix.trim()
         if (p.isEmpty()) return emptyList()
         val pattern = p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        return dao.shoppingSuggestions(pattern).filter { !it.title.equals(p, ignoreCase = true) }.map { it.title to it.quantity }
+        return dao.shoppingSuggestions(listId, pattern).filter { !it.title.equals(p, ignoreCase = true) }.map { it.title to it.quantity }
     }
 
     /** A new list of mine with the same name, emoji, colour and tasks (open and done, with steps). */
