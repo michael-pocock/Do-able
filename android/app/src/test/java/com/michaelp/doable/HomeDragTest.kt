@@ -119,7 +119,7 @@ class HomeDragTest {
 
     @Test
     fun copyAsText() {
-        val text = listAsText("Shopping", listOf(task("1", "Milk"), task("2", "Eggs", done = true)))
+        val text = listAsText("Shopping", listOf(task("1", "Milk"), task("2", "Eggs", done = true)), withCompleted = true)
         assertEquals("Shopping\n◯ Milk\n\nCompleted\n✓ Eggs", text)
     }
 }
