@@ -1035,6 +1035,52 @@ async def test_shopping_quantity_travels_in_the_title(hass, graph):
     assert graph.writes == []
 
 
+async def test_typed_quantity_from_to_do(hass, graph):
+    """"Eggs 3" typed in To Do gets a quantity, pairs with the same item here, and settles."""
+    user = (await hass.auth.async_create_user("Anna")).id
+    graph.add_list("Tasks", wellknown="defaultList")
+    aldi = graph.add_list("Aldi")
+    graph.add_task(aldi, "Eggs 3")
+    graph.add_task(aldi, "Butter 2")
+    await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
+    shop = new_id()
+    await write(hass, user, op("create", "list", shop, {"name": "Aldi", "kind": "shopping"}))
+    await write(hass, user, op("create", "task", new_id(), {"list_id": shop, "title": "Eggs", "quantity": "3", "position": "a"}))
+    await link(hass, user)
+    await round_(hass, user)
+    await round_(hass, user)
+    local = await local_tasks(hass, user, shop)
+    assert {title: t["quantity"] for title, t in local.items()} == {"Eggs": "3", "Butter": "2"}
+    assert sorted(graph.titles(aldi)) == ["Butter 2", "Eggs 3"]  # To Do keeps what was typed
+
+    _, butter = graph.find("Butter 2")
+    butter["title"] = "Butter 4"
+    graph.touch(butter["id"])
+    await round_(hass, user)
+    await round_(hass, user)
+    butter_here = (await local_tasks(hass, user, shop))["Butter"]
+    assert butter_here["quantity"] == "4"
+
+    # A count changed here still reaches To Do.
+    await write(hass, user, {**op("update", "task", butter_here["id"], {"quantity": "5"}), "base": {"quantity": "4"}})
+    await round_(hass, user)
+    assert sorted(graph.titles(aldi)) == ["Butter (5)", "Eggs 3"]
+
+    # A name with a number, put right here, is not read as a quantity again when To Do sends it back.
+    await write(hass, user, op("update", "task", butter_here["id"], {"title": "Area 5", "quantity": None}))
+    await round_(hass, user)
+    _, area = graph.find("Area 5")
+    area["status"] = "completed"
+    graph.touch(area["id"])
+    await round_(hass, user)
+    await round_(hass, user)
+    local = await local_tasks(hass, user, shop)
+    assert local["Area 5"]["quantity"] is None and local["Area 5"]["completed_at"]
+    graph.writes.clear()
+    await round_(hass, user)
+    assert graph.writes == []
+
+
 async def test_edit_during_a_round_goes_out_right_after(hass, graph, monkeypatch):
     from pytest_homeassistant_custom_component.common import async_fire_time_changed
 

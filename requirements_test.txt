@@ -1,2 +1,5 @@
 pytest-homeassistant-custom-component==0.13.375
 python-dateutil==2.9.0.post0
+# The test plugin patches habluetooth but doesn't pin it, and 10.x removed what it patches. Use the version in
+# Home Assistant's bluetooth manifest; update it together with the plugin.
+habluetooth==7.1.2

@@ -902,7 +902,7 @@ private fun AddTaskBar(
                 value = text,
                 onValueChange = { text = it },
                 leadingIcon = { Icon(Icons.Filled.Add, null, tint = DoableColors.Accent) },
-                placeholder = { Text(if (shopping) "Add an item, e.g. 2 milk" else "Add a task") },
+                placeholder = { Text(if (shopping) "Add an item, e.g. milk 2" else "Add a task") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submit() }),

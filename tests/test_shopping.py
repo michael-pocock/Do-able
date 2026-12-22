@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+import pytest
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.doable import quantity
@@ -18,6 +22,14 @@ def test_quantity_text():
     assert quantity.split("Call (Mum) back") == ("Call (Mum) back", None)
     assert quantity.split("Milk") == ("Milk", None)
     assert quantity.split("(2)") == ("(2)", None)
+
+
+@pytest.mark.parametrize(
+    ("text", "name", "amount"), json.loads(Path(__file__).with_name("shopping_entry_cases.json").read_text(encoding="utf-8"))
+)
+def test_reads_typed_quantities(text, name, amount):
+    """The app's parser is tested with the same examples (ShoppingEntryTest.kt)."""
+    assert quantity.parse(text) == (name, amount)
 
 
 async def test_shopping_list_and_quantities(hass, setup, make_client):  # noqa: F811
@@ -75,6 +87,18 @@ async def test_shopping_entity_shows_quantity(hass, setup, make_client):  # noqa
     boot = await anna.ok("doable/bootstrap")
     eggs = next(t for t in boot["tasks"] if t["title"] == "Eggs")
     assert eggs["quantity"] == "12"
+
+    # Typed or spoken the ordinary way, and a new count by renaming.
+    for text in ("bread 3", "two butter"):
+        await hass.services.async_call("todo", "add_item", {"item": text}, target={"entity_id": entity_id}, blocking=True)
+    await hass.services.async_call(
+        "todo", "update_item", {"item": "Eggs (12)", "rename": "Eggs 6"}, target={"entity_id": entity_id}, blocking=True
+    )
+    await hass.async_block_till_done()
+    boot = await anna.ok("doable/bootstrap")
+    assert {t["title"]: t["quantity"] for t in boot["tasks"] if t["list_id"] == shop} == {
+        "Milk": "2", "Eggs": "6", "bread": "3", "butter": "2",
+    }
 
 
 async def test_remove_duplicate_completed_items(hass, setup, make_client):  # noqa: F811

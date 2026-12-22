@@ -861,7 +861,7 @@ class _ListContext:
             fields = msgraph.task_from_remote(r, self.tz)
             same = [
                 t for t in free
-                if quantity.join(t["title"], t.get("quantity")).strip() == fields["title"]
+                if self._same_title(t, fields["title"])
                 and (t["completed_at"] is not None) == fields["done"]
             ]
             match = next((t for t in same if t["due"] == fields["due"]), same[0] if same else None)
@@ -872,7 +872,9 @@ class _ListContext:
             else:
                 # To Do's own next occurrence of a repeating task completed there this round takes
                 # the id Do-able gives its next occurrence, so the two are one task, not two.
-                await self.create_local(r, fields, self.next_occurrence_for(fields))
+                next_id = self.next_occurrence_for(fields)
+                self._read_quantity(fields)
+                await self.create_local(r, fields, next_id or self.next_occurrence_for(fields))
         return free
 
     async def push_local_changes(self) -> None:
@@ -921,6 +923,21 @@ class _ListContext:
             if err.status != 404:
                 raise
 
+    def _same_title(self, t: dict[str, Any], remote_title: str) -> bool:
+        """Whether a task and a To Do title are the same item ("Eggs" with quantity 3 is "Eggs 3")."""
+        if quantity.join(t["title"], t.get("quantity")).strip() == remote_title:
+            return True
+        return self.shopping and (t["title"], t.get("quantity")) == quantity.parse(remote_title)
+
+    def _read_quantity(self, remote: dict[str, Any], *known: str) -> None:
+        """Put a quantity typed in a shopping list's To Do title in the form Do-able shows it.
+
+        "Eggs 3" reads as "Eggs (3)", so it compares equal to the item here and To Do can keep it
+        as typed. A title already known in that exact form was not just typed there: it stays.
+        """
+        if self.shopping and remote["title"] not in known:
+            remote["title"] = quantity.join(*quantity.parse(remote["title"]))
+
     def _local_values(self, t: dict[str, Any], to_local: dict[str, Any], r: dict[str, Any] | None):
         values: dict[str, Any] = {}
         base: dict[str, Any] = {}
@@ -948,6 +965,8 @@ class _ListContext:
         """Merge one paired task (r is None when only Do-able changed)."""
         local = msgraph.task_from_local(t, t["remind_at"])
         remote = msgraph.task_from_remote(r, self.tz) if r is not None else dict(m["snapshot"])  # type: ignore[index]
+        if r is not None:
+            self._read_quantity(remote, local["title"], *([m["snapshot"]["title"]] if m else []))
         merged, to_local, to_remote = msgraph.merge(TASK_FIELDS, m["snapshot"] if m else None, local, remote)
         remote_id = r["id"] if r is not None else m["remote_id"]  # type: ignore[index]
         replace = bool(to_remote) and _must_replace(to_remote, merged, remote)
