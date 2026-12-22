@@ -45,6 +45,8 @@ TOKEN_MARGIN = 120
 MAX_OPS = 400
 # More deletes than this in To Do for one list in one round is treated as a fault, not done.
 MAX_REMOTE_DELETES = 20
+# How far the clocks of the phone, HA and Microsoft may differ when times from them are compared.
+CLOCK_LEEWAY = timedelta(minutes=1)
 
 def _now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
@@ -63,7 +65,9 @@ class _Round:
         self.drop_tasks: list[str] = []
         self.drop_steps: list[str] = []
         self.created_local: set[str] = set()  # tasks this round creates in Do-able
-        self.sent_new: list[dict[str, Any]] = []  # pairings of tasks this round created in To Do
+        # Pairings to keep even if the round fails: tasks it created in To Do, or replaced there.
+        self.sent_new: list[dict[str, Any]] = []
+        self.sent_steps: list[dict[str, Any]] = []  # step pairings that go with replaced tasks
         self.failed: set[str] = set()  # ids of objects whose op was not applied
         self.failed_owners: set[str] = set()
         self.remote_deletes: list[tuple[str, str]] = []  # (task_id, remote_id), done after the ops
@@ -512,6 +516,9 @@ class MsSync:
             r = remote.get(pair["remote_id"])
             if r is None or lst is None or lst["deleted"]:
                 # A list deleted on one side is not deleted on the other: unpair it.
+                if r is not None:
+                    # Deleted in Do-able: switch it off too, or the next round would bring it back.
+                    await self.store.async_run(Database.ms_set_choices, user_id, [("remote", r["id"], False)])
                 await self.store.async_run(Database.ms_drop_list_map, user_id, pair["list_id"])
                 continue
             name = pair["name"]
@@ -657,7 +664,7 @@ class MsSync:
         return problem
 
     async def _save_sent_new(self, user_id: str, rnd: _Round) -> None:
-        """A round that fails halfway still keeps the pairings of tasks it already created in To Do.
+        """A round that fails halfway still keeps the pairings of tasks it created or replaced in To Do.
 
         They need nothing applied in Do-able. Unpaired, the next round would take each for a new
         task from To Do: paired again by title if still there, but brought back as a copy if it
@@ -666,7 +673,8 @@ class MsSync:
         if not rnd.sent_new:
             return
         ids = {p["task_id"] for p in rnd.sent_new}
-        steps = [s for s in rnd.steps if s["task_id"] in ids]
+        steps = [s for s in rnd.steps if s["task_id"] in ids and s["task_id"] not in {x["task_id"] for x in rnd.sent_steps}]
+        steps += rnd.sent_steps
         await self.store.async_run(Database.ms_save_pairs, user_id, rnd.sent_new, steps, [], [])
 
     async def _save_pairs(self, user_id: str, rnd: _Round) -> None:
@@ -698,20 +706,30 @@ class MsSync:
         Returns a problem to show (deletes held back) and how many were deleted.
         """
         rnd, tasks = ctx.rnd, ctx.tasks
+        if not rnd.remote_deletes:
+            return None, 0
+        # Tasks moved to another synced list: they are created there once they are gone from here.
+        synced = {p["list_id"] for p in await self.store.async_run(Database.ms_list_maps, user_id)}
+        moved = {tid for tid, _ in rnd.remote_deletes if tid in tasks and not tasks[tid]["deleted"]
+                 and tasks[tid]["list_id"] in synced - {ctx.list_id}}
         # Only open tasks count towards the safety limit: completed ones are removed in bulk on
         # purpose (Remove duplicate completed items), and a mass delete by mistake hits open ones.
-        open_deletes = [d for d in rnd.remote_deletes if tasks.get(d[0]) is None or tasks[d[0]]["completed_at"] is None]
+        # Moved ones don't count either: To Do gets them back in their new list.
+        open_deletes = [
+            tid for tid, _ in rnd.remote_deletes
+            if tid not in moved and (tid not in tasks or tasks[tid]["completed_at"] is None)
+        ]
         if len(open_deletes) > MAX_REMOTE_DELETES:
             _LOGGER.warning(
                 "Microsoft To Do sync wants to delete %d tasks of one list in To Do; not deleting any",
                 len(rnd.remote_deletes),
             )
             return f"{len(rnd.remote_deletes)} deletes in To Do held back for list {pair['name']}", 0
-        if not rnd.remote_deletes:
-            return None, 0
         for _tid, rid in rnd.remote_deletes:
             await ctx.delete_remote(rid)
         await self.store.async_run(Database.ms_save_pairs, user_id, [], [], [tid for tid, _ in rnd.remote_deletes], [])
+        if moved:
+            self._again = True  # the new list may have synced already: send them there right after
         return None, len(rnd.remote_deletes)
 
 
@@ -733,6 +751,15 @@ def _icons_out_of_names(local: dict[str, dict[str, Any]], rnd: _Round) -> None:
         if icon:
             rnd.op("", "update", "list", lst["id"], {"icon": icon, "name": name}, {"name": lst["name"]})
             lst["icon"], lst["name"] = icon, name
+
+
+def _time(value: str | None) -> datetime | None:
+    """A saved or Graph time as an aware datetime; None when missing or unreadable."""
+    try:
+        at = datetime.fromisoformat(value or "")
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
 def _must_replace(to_remote: dict[str, Any], merged: dict[str, Any], remote: dict[str, Any]) -> bool:
@@ -854,11 +881,11 @@ class _ListContext:
         free = [
             t for t in self.tasks.values()
             if self.live_here(t["id"]) and t["id"] not in self.maps and t["id"] not in self.done
+            and t["id"] not in self.state["elsewhere"]  # moved here, its old copy not yet deleted in To Do
         ]
-        for r in changed:
-            if r["id"] in self.by_remote:
-                continue
-            fields = msgraph.task_from_remote(r, self.tz)
+        new = [(r, msgraph.task_from_remote(r, self.tz)) for r in changed if r["id"] not in self.by_remote]
+        matches: dict[str, dict[str, Any]] = {}
+        for r, fields in new:
             same = [
                 t for t in free
                 if self._same_title(t, fields["title"])
@@ -867,6 +894,15 @@ class _ListContext:
             match = next((t for t in same if t["due"] == fields["due"]), same[0] if same else None)
             if match is not None:
                 free.remove(match)
+                matches[r["id"]] = match
+        finished = await self._match_finished([(r, f) for r, f in new if not f["done"] and r["id"] not in matches])
+        for r, fields in new:
+            match = matches.get(r["id"]) or finished.get(r["id"])
+            if match is not None and match["deleted"]:
+                self._delete_copy(match, r, fields)
+            elif match is not None:
+                if match in free:
+                    free.remove(match)
                 self.done.add(match["id"])
                 await self._guarded(self.reconcile, match, r, None, from_remote=True)
             else:
@@ -876,6 +912,57 @@ class _ListContext:
                 self._read_quantity(fields)
                 await self.create_local(r, fields, next_id or self.next_occurrence_for(fields))
         return free
+
+    async def _match_finished(self, new: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict[str, dict[str, Any]]:
+        """Open tasks new in To Do that are a task already completed or deleted in Do-able.
+
+        That happens when the task reached To Do but the pairing was never saved (To Do made it
+        and the answer was lost), or when To Do made the next occurrence of a repeating task that
+        was finished here meanwhile. Taken as new, it would come back. Only a To Do task last
+        changed before the one here was finished counts; one added or opened again later is new.
+        Returns the Do-able task by To Do id.
+        """
+        titles = {fields["title"] for _, fields in new}
+        gone = [
+            t for t in self.tasks.values()
+            if t["list_id"] == self.list_id and t["id"] not in self.maps and t["id"] not in self.done
+            and t["id"] not in self.state["elsewhere"] and (t["deleted"] or t["completed_at"])
+            and any(self._same_title(t, title) for title in titles)
+        ]
+        if not gone:
+            return {}
+        deleted_at = await self.sync.store.async_run(Database.ms_deleted_at, [t["id"] for t in gone if t["deleted"]])
+        next_ids = {next_occurrence_id(tid) for tid in self.maps}
+        out: dict[str, dict[str, Any]] = {}
+        for r, fields in new:
+            created = _time(r.get("createdDateTime"))
+            changed = _time(r.get("lastModifiedDateTime")) or created
+            if created is None or changed is None:
+                continue
+            for t in gone:
+                if not self._same_title(t, fields["title"]):
+                    continue
+                here = _time(t["created_at"])
+                # A deleted task is deleted in To Do as well, so there the copy must also be
+                # younger than the task here: never something To Do had on its own before.
+                if t["deleted"] and (here is None or created < here - CLOCK_LEEWAY):
+                    continue
+                finished = _time(deleted_at.get(t["id"]) if t["deleted"] else t["completed_at"])
+                next_one = t["id"] in next_ids and fields["recurrence"] is not None and fields["due"] == t["due"]
+                if next_one or (finished is not None and changed <= finished + CLOCK_LEEWAY):
+                    gone.remove(t)
+                    out[r["id"]] = t
+                    break
+        return out
+
+    def _delete_copy(self, t: dict[str, Any], r: dict[str, Any], fields: dict[str, Any]) -> None:
+        """Delete in To Do its copy of a task deleted in Do-able; paired, so a failed delete is tried again."""
+        self.done.add(t["id"])
+        snapshot = {k: None if v is KEEP else v for k, v in fields.items()}
+        self.rnd.tasks.append(
+            {"task_id": t["id"], "list_id": self.list_id, "remote_id": r["id"], "synced_rev": t["sync_rev"], "snapshot": snapshot}
+        )
+        self.rnd.remote_deletes.append((t["id"], r["id"]))
 
     async def push_local_changes(self) -> None:
         """Changed in Do-able only, or deleted or moved away in Do-able."""
@@ -986,6 +1073,9 @@ class _ListContext:
         await self._steps(t, remote_id, items)
         if replace:
             remote_id = await self.replace_remote(t, merged, r, remote_id, keep_body="notes" not in to_remote)
+            if m is not None:
+                # With the values agreed before: nothing of this round is applied in Do-able if it fails.
+                self.rnd.sent_new.append({**m, "remote_id": remote_id})
         self.rnd.tasks.append(
             {"task_id": t["id"], "list_id": self.list_id, "remote_id": remote_id, "synced_rev": t["sync_rev"], "snapshot": merged}
         )
@@ -1039,6 +1129,10 @@ class _ListContext:
             except Exception:  # noqa: BLE001
                 _LOGGER.warning("Could not remove a half-made copy of a task in Microsoft To Do")
             raise
+        self.rnd.sent_steps += [
+            {**sm, "remote_id": moved[sm["remote_id"]]}
+            for sm in self.state["step_maps"].values() if sm["task_id"] == t["id"] and sm["remote_id"] in moved
+        ]
         for s in self.rnd.steps:
             if s["task_id"] == t["id"] and s["remote_id"] in moved:
                 s["remote_id"] = moved[s["remote_id"]]
@@ -1116,7 +1210,11 @@ class _ListContext:
         Do-able's next occurrence of a task just completed in Do-able waits a round: To Do makes
         its own, which pairs with it by title next round. If To Do makes none, it goes then.
         """
-        waiting = {next_occurrence_id(tid) for tid in self.done_here}
+        waiting: set[str] = set()
+        for tid in self.done_here:
+            # If that next one was completed too, the one after it waits as well, and so on.
+            while (tid := next_occurrence_id(tid)) in self.tasks and tid not in waiting:
+                waiting.add(tid)
         return [t for t in tasks if t["id"] not in waiting]
 
     def next_occurrence_for(self, fields: dict[str, Any]) -> str | None:
@@ -1178,6 +1276,13 @@ class _ListContext:
         fields = msgraph.task_from_local(t, t["remind_at"])
         body = self._new_task_body(fields)
         created = await self.client.request("POST", self.base_url, body)
+        # Paired before its steps are sent: if one fails, the next round sends the missing ones.
+        pair = {
+            "task_id": t["id"], "list_id": self.list_id, "remote_id": created["id"],
+            "synced_rev": t["sync_rev"], "snapshot": fields,
+        }
+        self.rnd.tasks.append(pair)
+        self.rnd.sent_new.append(pair)
         url = f"{self.base_url}/{created['id']}/checklistItems"
         for s in self.state["steps"].get(t["id"], []):
             if s["deleted"]:
@@ -1185,9 +1290,3 @@ class _ListContext:
             step = msgraph.step_from_local(s)
             item = await self.client.request("POST", url, msgraph.step_to_remote(step))
             self.rnd.steps.append({"step_id": s["id"], "task_id": t["id"], "remote_id": item["id"], "snapshot": step})
-        pair = {
-            "task_id": t["id"], "list_id": self.list_id, "remote_id": created["id"],
-            "synced_rev": t["sync_rev"], "snapshot": fields,
-        }
-        self.rnd.tasks.append(pair)
-        self.rnd.sent_new.append(pair)

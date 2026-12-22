@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import re
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -42,6 +42,8 @@ class FakeGraph:
         self.shift_repeat_due = False  # like Graph, move a new repeating task's local-time due a day on
         self.repeat_on_complete = False  # like To Do, completing a weekly task makes its next occurrence
         self.fail_titles: set[str] = set()  # creating tasks with these titles fails with 502
+        self.lost_titles: set[str] = set()  # creating tasks with these titles works, but the answer is a 502
+        self.fail_steps = False  # creating checklist items fails with 502
 
     def add_list(self, name: str, wellknown: str = "none", owner: bool = True) -> str:
         lid = f"L{next(self.ids)}"
@@ -65,7 +67,7 @@ class FakeGraph:
         task = self.tasks[lid][tid]
         due = date.fromisoformat(task["dueDateTime"]["dateTime"][:10]) + timedelta(days=7)
         return self.add_task(
-            lid, task["title"], recurrence=task["recurrence"],
+            lid, task["title"], recurrence=task["recurrence"], createdDateTime=datetime.now(UTC).isoformat(),
             dueDateTime={**task["dueDateTime"], "dateTime": f"{due.isoformat()}T00:00:00"},
             checklistItems=[{**i, "id": f"C{next(self.ids)}", "isChecked": False} for i in task["checklistItems"]],
         )
@@ -116,7 +118,10 @@ class FakeGraph:
         if self.shift_repeat_due and body.get("recurrence") and due and due["timeZone"] != "UTC":
             day = date.fromisoformat(due["dateTime"][:10]) + timedelta(days=1)
             body["dueDateTime"] = {**due, "dateTime": f"{day.isoformat()}T00:00:00"}
-        tid = self.add_task(lid, body.pop("title"), **body)
+        now = datetime.now(UTC).isoformat()
+        tid = self.add_task(lid, body.pop("title"), **body, createdDateTime=now, lastModifiedDateTime=now)
+        if self.tasks[lid][tid]["title"] in self.lost_titles:
+            raise GraphError(502, "UnknownError")
         return self.tasks[lid][tid]
 
     async def request(self, method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -160,6 +165,8 @@ class FakeGraph:
             lid, tid, cid = m.groups()
             items = self.tasks[lid][tid]["checklistItems"]
             self.touch(tid)
+            if method == "POST" and self.fail_steps:
+                raise GraphError(502, "UnknownError")
             if method == "POST":
                 item = {"id": f"C{next(self.ids)}", "displayName": body["displayName"], "isChecked": body.get("isChecked", False)}
                 items.append(item)
@@ -1387,3 +1394,234 @@ def test_positions_before_stay_short():
     assert position_before("VkrvxyzV") == "U"
     assert position_before("1") == "0z"
     assert position_before("01") == "00z"
+
+
+# -- removed and completed items must not come back from To Do -------------------
+
+
+async def linked(hass, graph, *lists: str) -> tuple[str, str, str]:
+    """A person whose first round is done: (user id, Tasks list here, Tasks list in To Do)."""
+    user = (await hass.auth.async_create_user("Anna")).id
+    remote_inbox = graph.add_list("Tasks", wellknown="defaultList")
+    for name in lists:
+        graph.add_list(name)
+    inbox = await hass.data[DOMAIN].async_write(Database.ensure_inbox, user)
+    await link(hass, user)
+    await round_(hass, user)
+    return user, inbox, remote_inbox
+
+
+def finish(kind: str, task_id: str) -> dict[str, Any]:
+    """The op that deletes a task, or completes it now."""
+    if kind == "delete":
+        return op("delete", "task", task_id)
+    done = {"completed_at": datetime.now(UTC).isoformat()}
+    return {**op("update", "task", task_id, done), "base": {"completed_at": None}}
+
+
+def open_titles(graph, lid: str) -> list[str]:
+    return sorted(t["title"] for t in graph.tasks[lid].values() if t["status"] != "completed")
+
+
+async def open_here(hass, list_id: str) -> list[str]:
+    tasks = await hass.data[DOMAIN].async_run(Database.list_tasks, list_id)
+    return sorted(t["title"] for t in tasks if not t["completed_at"])
+
+
+async def test_list_deleted_here_does_not_come_back(hass, graph):
+    user, _, _ = await linked(hass, graph, "Films")
+    films = next(lid for lid, lst in graph.lists.items() if lst["displayName"] == "Films")
+    graph.add_task(films, "Alien")
+    await round_(hass, user)
+    await write(hass, user, op("delete", "list", (await lists_by_name(hass, user))["Films"]))
+    for _ in range(3):
+        await round_(hass, user)
+    assert "Films" not in await lists_by_name(hass, user)
+    assert graph.titles(films) == ["Alien"]  # To Do keeps its copy
+
+    # The list switch still brings it back when the person asks for it.
+    await hass.data[MS_SYNC].async_set_list_sync(user, None, films, True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "Films" in await lists_by_name(hass, user)
+
+
+@pytest.mark.parametrize("kind", ["delete", "complete"])
+@pytest.mark.parametrize("failure", ["lost answer", "steps"])
+async def test_task_half_sent_to_to_do_does_not_come_back(hass, graph, kind, failure):
+    """The task reached To Do but the round failed before knowing it; then it is finished here."""
+    user, inbox, remote_inbox = await linked(hass, graph)
+    eggs = new_id()
+    await write(hass, user, op("create", "task", eggs, {"list_id": inbox, "title": "Eggs"}),
+                op("create", "step", new_id(), {"task_id": eggs, "title": "Brown"}))
+    graph.lost_titles = {"Eggs"} if failure == "lost answer" else set()
+    graph.fail_steps = failure == "steps"
+    assert (await hass.data[MS_SYNC].async_sync_user(user))["status"] == "error"
+    assert graph.titles(remote_inbox) == ["Eggs"]
+
+    graph.lost_titles, graph.fail_steps = set(), False
+    await write(hass, user, finish(kind, eggs))
+    for _ in range(3):
+        await round_(hass, user)
+    assert await open_here(hass, inbox) == []
+    assert open_titles(graph, remote_inbox) == []
+    assert len(await local_tasks(hass, user, inbox)) == (0 if kind == "delete" else 1)
+    assert len(graph.tasks[remote_inbox]) == (0 if kind == "delete" else 1)
+
+
+async def test_half_sent_task_gets_its_steps_next_round(hass, graph):
+    user, inbox, _ = await linked(hass, graph)
+    eggs = new_id()
+    await write(hass, user, op("create", "task", eggs, {"list_id": inbox, "title": "Eggs"}),
+                op("create", "step", new_id(), {"task_id": eggs, "title": "Brown"}))
+    graph.fail_steps = True
+    await hass.data[MS_SYNC].async_sync_user(user)
+    graph.fail_steps = False
+    await round_(hass, user)
+    await round_(hass, user)
+    assert [i["displayName"] for i in graph.find("Eggs")[1]["checklistItems"]] == ["Brown"]
+    steps = await hass.data[DOMAIN].async_run(Database._rows_in, "steps", "task_id", [eggs], True)
+    assert [s["title"] for s in steps] == ["Brown"]
+
+
+@pytest.mark.parametrize("kind", ["delete", "complete"])
+async def test_same_title_added_in_to_do_later_still_comes_in(hass, graph, kind):
+    """Only the copy from before the task was finished is taken for it, never a later one."""
+    user, inbox, remote_inbox = await linked(hass, graph)
+    await hass.data[DOMAIN].async_run(Database.ms_set_paused, user, True)
+    eggs = new_id()
+    await write(hass, user, op("create", "task", eggs, {"list_id": inbox, "title": "Eggs"}))
+    await write(hass, user, finish(kind, eggs))
+    await hass.data[DOMAIN].async_run(Database.ms_set_paused, user, False)
+    later = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    earlier = (datetime.now(UTC) - timedelta(days=9)).isoformat()
+    # Added after, or (To Do reuses completed items) an old item opened again after.
+    graph.add_task(remote_inbox, "Eggs", createdDateTime=earlier, lastModifiedDateTime=later)
+    await round_(hass, user)
+    await round_(hass, user)
+    assert await open_here(hass, inbox) == ["Eggs"]
+    assert open_titles(graph, remote_inbox) == ["Eggs"]
+
+
+async def test_replaced_task_survives_a_failed_round(hass, graph):
+    """A new repeat replaces the task in To Do; a failure later in that round must not swap it for a copy."""
+    user, inbox, remote_inbox = await linked(hass, graph)
+    bins = new_id()
+    await write(hass, user, op("create", "task", bins, {"list_id": inbox, "title": "Bins", "due": "2026-12-08"}),
+                op("create", "step", new_id(), {"task_id": bins, "title": "Green"}))
+    await round_(hass, user)
+    await write(hass, user, op("update", "task", bins, {"recurrence": "FREQ=WEEKLY;BYDAY=TU"}),
+                op("create", "task", new_id(), {"list_id": inbox, "title": "Milk"}))
+    graph.fail_titles = {"Milk"}
+    assert (await hass.data[MS_SYNC].async_sync_user(user))["status"] == "error"
+    graph.fail_titles = set()
+    await write(hass, user, op("delete", "task", bins))
+    for _ in range(2):
+        await round_(hass, user)
+    assert await open_here(hass, inbox) == ["Milk"]
+    assert graph.titles(remote_inbox) == ["Milk"]
+
+
+async def test_replaced_task_keeps_id_and_steps_after_a_failed_round(hass, graph):
+    user, inbox, remote_inbox = await linked(hass, graph)
+    bins = new_id()
+    await write(hass, user, op("create", "task", bins, {"list_id": inbox, "title": "Bins", "due": "2026-12-08"}),
+                op("create", "step", new_id(), {"task_id": bins, "title": "Green"}))
+    await round_(hass, user)
+    await write(hass, user, op("update", "task", bins, {"recurrence": "FREQ=WEEKLY;BYDAY=TU"}),
+                op("create", "task", new_id(), {"list_id": inbox, "title": "Milk"}))
+    graph.fail_titles = {"Milk"}
+    await hass.data[MS_SYNC].async_sync_user(user)
+    graph.fail_titles = set()
+    for _ in range(2):
+        await round_(hass, user)
+    assert (await local_tasks(hass, user, inbox))["Bins"]["id"] == bins
+    assert graph.titles(remote_inbox) == ["Bins", "Milk"]
+    steps = await hass.data[DOMAIN].async_run(Database._rows_in, "steps", "task_id", [bins], True)
+    assert [s["title"] for s in steps] == ["Green"]
+    assert [i["displayName"] for i in graph.find("Bins")[1]["checklistItems"]] == ["Green"]
+
+
+@pytest.mark.parametrize("target_first", [True, False])
+async def test_moved_task_leaves_no_copy_behind(hass, graph, monkeypatch, target_first):
+    """Whichever list syncs first, a moved task ends up once in To Do, and finishing it sticks."""
+    user, inbox, remote_inbox = await linked(hass, graph, "Films")
+    films = (await lists_by_name(hass, user))["Films"]
+    remote_films = next(lid for lid, lst in graph.lists.items() if lst["displayName"] == "Films")
+    ids = [new_id() for _ in range(mssync.MAX_REMOTE_DELETES + 5)]
+    await write(hass, user, *[op("create", "task", i, {"list_id": inbox, "title": f"Film {n}"}) for n, i in enumerate(ids)])
+    await round_(hass, user)
+    monkeypatch.setattr(mssync, "PARALLEL_LISTS", 1)
+    original = Database.ms_list_maps
+    monkeypatch.setattr(Database, "ms_list_maps", lambda self, uid: sorted(
+        original(self, uid), key=lambda p: (p["list_id"] == films) != target_first))
+    await write(hass, user, *[op("update", "task", i, {"list_id": films}) for i in ids])
+    for _ in range(2):
+        await round_(hass, user)
+    assert graph.titles(remote_inbox) == []
+    assert len(graph.tasks[remote_films]) == len(ids)
+
+    await write(hass, user, finish("delete", ids[0]), finish("complete", ids[1]))
+    # To Do's delta link expires: both lists are read again in full.
+    for pair in await hass.data[DOMAIN].async_run(Database.ms_list_maps, user):
+        await hass.data[DOMAIN].async_run(
+            Database.ms_save_list_map, user, pair["list_id"], pair["remote_id"], pair["name"], None)
+    for _ in range(2):
+        await round_(hass, user)
+    assert await open_here(hass, inbox) == []
+    assert len(await open_here(hass, films)) == len(ids) - 2
+    assert len(open_titles(graph, remote_films)) == len(ids) - 2
+
+
+@pytest.mark.parametrize("kind", ["delete", "complete"])
+async def test_next_occurrence_finished_before_it_pairs(hass, graph, kind):
+    """Complete a repeating task, then finish its next occurrence before To Do's own one arrives."""
+    graph.repeat_on_complete = True
+    user, inbox, remote_inbox = await linked(hass, graph)
+    bins = new_id()
+    await write(hass, user, op("create", "task", bins, {
+        "list_id": inbox, "title": "Bins", "due": "2099-12-08", "recurrence": "FREQ=WEEKLY;BYDAY=TU"}))
+    await round_(hass, user)
+    await write(hass, user, finish("complete", bins))
+    next_id = mssync.next_occurrence_id(bins)
+    await write(hass, user, finish(kind, next_id))
+    for _ in range(4):
+        await round_(hass, user)
+    tasks = await hass.data[DOMAIN].async_run(Database.list_tasks, inbox)
+    want = [] if kind == "delete" else ["2099-12-22"]
+    assert [t["due"] for t in tasks if not t["completed_at"]] == want
+    assert [t["dueDateTime"]["dateTime"][:10] for t in graph.tasks[remote_inbox].values()
+            if t["status"] != "completed"] == want
+
+
+async def test_create_is_not_repeated_after_a_gateway_timeout(monkeypatch):
+    """A 504 can come after To Do made the task: sending it again would make two."""
+    calls: list[str] = []
+
+    class Response:
+        status = 504
+        headers: dict[str, str] = {"Retry-After": "1"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def json(self, content_type=None):
+            return {}
+
+    class Session:
+        def request(self, method, url, **kwargs):
+            calls.append(method)
+            return Response()
+
+    async def no_wait(_seconds):
+        return None
+
+    monkeypatch.setattr(msgraph.asyncio, "sleep", no_wait)
+    client = msgraph.GraphClient(Session(), "at", "UTC")
+    for method, tries in (("POST", 1), ("GET", 4), ("PATCH", 4)):
+        calls.clear()
+        with pytest.raises(GraphError):
+            await client.request(method, "/me/todo/lists/L1/tasks")
+        assert calls == [method] * tries

@@ -155,7 +155,10 @@ class GraphClient:
             async with self._session.request(
                 method, url, json=body, headers=self._headers, timeout=aiohttp.ClientTimeout(total=60)
             ) as resp:
-                if resp.status in (429, 503, 504) and attempt < 3:
+                # After a 504 To Do may still have made what a POST asked for: a second one would
+                # make a copy. The next round finds it or sends it again.
+                again = (429, 503) if method == "POST" else (429, 503, 504)
+                if resp.status in again and attempt < 3:
                     wait = _retry_after(resp.headers.get("Retry-After"))
                     await asyncio.sleep(wait)
                     continue
