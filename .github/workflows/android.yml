@@ -24,7 +24,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@v6
       - name: Unit tests
         run: ./gradlew --no-configuration-cache testDebugUnitTest
       - name: Room schema is committed
